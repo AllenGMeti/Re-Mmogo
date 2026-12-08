@@ -3,7 +3,7 @@ import FormMessage from "../components/common/FormMessage";
 import NeedsGroup from "../components/common/NeedsGroup";
 import { useAuth } from "../context/AuthContext";
 import { useGroup } from "../context/GroupContext";
-import { fileUrl } from "../config/api";
+import apiClient from "../services/ApiClient";
 import useForm from "../hooks/useForm";
 import contributionService from "../services/contributionService";
 import { MONTHS, formatDate, formatMoney, statusClass } from "../utils/format";
@@ -83,6 +83,15 @@ function Contributions({ group, isSignatory }) {
       load();
     } catch (error) {
       setFormError(error.message || "Unable to record contribution.");
+      setSuccess("");
+    }
+  };
+
+  const viewProof = async (id) => {
+    try {
+      await apiClient.openFile(`/groups/${group.id}/contributions/${id}/proof`);
+    } catch (error) {
+      setFormError(error.message || "Unable to open the proof of payment.");
       setSuccess("");
     }
   };
@@ -238,7 +247,7 @@ function Contributions({ group, isSignatory }) {
                   <td>{formatDate(item.payment_date)}</td>
                   <td>
                     {item.proof_of_payment ? (
-                      <a href={fileUrl(item.proof_of_payment)} target="_blank" rel="noreferrer">View</a>
+                      <button type="button" className="secondary" onClick={() => viewProof(item.id)}>View</button>
                     ) : "-"}
                   </td>
                   <td><span className={statusClass(item.status)}>{item.status}</span></td>

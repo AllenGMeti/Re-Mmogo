@@ -2,27 +2,36 @@ services:
   - type: web
     name: re-mmogo-api
     runtime: node
+    region: frankfurt
     rootDir: Backend
     buildCommand: npm ci
     startCommand: npm start
+    healthCheckPath: /health
     plan: free
     envVars:
       - key: NODE_VERSION
         value: 22
+      - key: NODE_ENV
+        value: production
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRE
         value: 7d
+      # Your Vercel URL(s), comma-separated, no trailing slash
       - key: CORS_ORIGIN
         value: http://localhost:5173,https://re-mmogo-rho.vercel.app
-      - key: NODE_ENV
-        value: production
-      # SQL Server connection - set these in the Render dashboard (secrets, so sync: false)
-      - key: DB_CONNECTION_STRING
+      # SQL Server (Azure SQL Database) - fill these in on the Render dashboard
+      - key: DB_SERVER
         sync: false
-      - key: UPLOAD_DIR
-        value: /var/data/uploads
-    disk:
-      name: re-mmogo-data
-      mountPath: /var/data
-      sizeGB: 1
+      - key: DB_NAME
+        value: re_mmogo
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_PORT
+        value: "1433"
+      - key: DB_ENCRYPT
+        value: "true"
+      - key: DB_TRUST_SERVER_CERTIFICATE
+        value: "false"

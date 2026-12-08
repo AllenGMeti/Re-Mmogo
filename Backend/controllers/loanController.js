@@ -1,6 +1,7 @@
 // Loans: apply -> two signatories approve -> disburse -> member repays -> signatory approves payment
 const { getDb, withTransaction, audit } = require('../database/database');
 const { HttpError } = require('../utils/http');
+const { saveProof, sendProof } = require('../utils/proofs');
 const { roundMoney, monthlyInterest, todayISO } = require('../utils/helpers');
 
 const LOAN_SELECT = `
@@ -179,16 +180,22 @@ exports.makeLoanPayment = async (req, res) => {
     throw new HttpError(400, `Payment exceeds what is owed (maximum P${maxPayable.toFixed(2)})`);
   }
 
-  const proofPath = req.file ? `/uploads/${req.file.filename}` : null;
-  const result = await db.run(
-    `INSERT INTO loan_payments (loan_id, member_id, amount, payment_date, proof_of_payment, notes, status)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
-    [loanId, req.user.id, amount, req.body.payment_date || todayISO(), proofPath, req.body.notes || null]
-  );
+  const paymentId = await withTransaction(async (tx) => {
+    const result = await tx.run(
+      `INSERT INTO loan_payments (loan_id, member_id, amount, payment_date, proof_of_payment, notes, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
+      [loanId, req.user.id, amount, req.body.payment_date || todayISO(), null, req.body.notes || null]
+    );
+    if (req.file) {
+      const fileName = await saveProof(tx, { kind: 'loan_payment', refId: result.lastID, groupId: req.groupId, file: req.file });
+      await tx.run('UPDATE loan_payments SET proof_of_payment = ? WHERE id = ?', [fileName, result.lastID]);
+    }
+    return result.lastID;
+  });
 
   res.status(201).json({
     message: 'Payment submitted, pending signatory approval',
-    payment_id: result.lastID,
+    payment_id: paymentId,
     interest_due: interestDue
   });
 };
@@ -316,4 +323,14 @@ exports.rejectLoanPayment = async (req, res) => {
   });
 
   res.json({ message: 'Payment rejected' });
+};
+
+exports.getPaymentProof = async (req, res) => {
+  const paymentId = parseInt(req.params.paymentId, 10);
+  const payment = await getDb().get(
+    `SELECT lp.id FROM loan_payments lp JOIN loans l ON l.id = lp.loan_id WHERE lp.id = ? AND l.group_id = ?`,
+    [paymentId, req.groupId]
+  );
+  if (!payment) throw new HttpError(404, 'Payment not found');
+  await sendProof(res, { kind: 'loan_payment', refId: paymentId, groupId: req.groupId });
 };

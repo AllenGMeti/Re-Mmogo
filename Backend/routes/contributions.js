@@ -21,6 +21,7 @@ router.get('/', requireGroupAccess, asyncHandler(controller.getGroupContribution
 router.get('/pending', requireSignatory, asyncHandler(controller.getPendingContributions));
 router.get('/summary', requireGroupAccess, asyncHandler(controller.getContributionSummary));
 router.get('/balances', requireGroupAccess, asyncHandler(controller.getBalances));
+router.get('/:contributionId/proof', requireGroupAccess, asyncHandler(controller.getContributionProof));
 
 router.post('/', requireMember, upload.single('proof'), createValidation, validate, asyncHandler(controller.createContribution));
 router.put('/:contributionId/approve', requireSignatory, asyncHandler(controller.approveContribution));

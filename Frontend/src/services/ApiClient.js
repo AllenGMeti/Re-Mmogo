@@ -41,6 +41,26 @@ class ApiClient {
     return payload;
   }
 
+  // Proof-of-payment files need the login token, so they are fetched and shown from a blob URL.
+  async openFile(path) {
+    const viewer = window.open("", "_blank");
+    try {
+      const response = await fetch(`${API_BASE_URL}${path}`, {
+        headers: { Authorization: `Bearer ${this.getToken()}` }
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.error || "Unable to open the file.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      if (viewer) viewer.location.href = url;
+      else window.location.href = url;
+    } catch (error) {
+      if (viewer) viewer.close();
+      throw error;
+    }
+  }
+
   get(path) {
     return this.request(path, { method: "GET" });
   }

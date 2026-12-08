@@ -1,6 +1,7 @@
 // Monthly contributions: members submit, signatories approve/reject
 const { getDb, withTransaction, audit } = require('../database/database');
 const { HttpError } = require('../utils/http');
+const { saveProof, sendProof } = require('../utils/proofs');
 const { roundMoney, todayISO } = require('../utils/helpers');
 
 exports.createContribution = async (req, res) => {
@@ -19,16 +20,22 @@ exports.createContribution = async (req, res) => {
     throw new HttpError(409, `A contribution for ${contributionMonth}/${contributionYear} already exists (${duplicate.status})`);
   }
 
-  const proofPath = req.file ? `/uploads/${req.file.filename}` : null;
-  const result = await getDb().run(
-    `INSERT INTO contributions (group_id, member_id, amount, [month], [year], payment_date, proof_of_payment, notes, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-    [req.groupId, req.user.id, Number(amount), contributionMonth, contributionYear, payment_date || todayISO(), proofPath, notes || null]
-  );
+  const contributionId = await withTransaction(async (db) => {
+    const result = await db.run(
+      `INSERT INTO contributions (group_id, member_id, amount, [month], [year], payment_date, proof_of_payment, notes, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      [req.groupId, req.user.id, Number(amount), contributionMonth, contributionYear, payment_date || todayISO(), null, notes || null]
+    );
+    if (req.file) {
+      const fileName = await saveProof(db, { kind: 'contribution', refId: result.lastID, groupId: req.groupId, file: req.file });
+      await db.run('UPDATE contributions SET proof_of_payment = ? WHERE id = ?', [fileName, result.lastID]);
+    }
+    return result.lastID;
+  });
 
   res.status(201).json({
     message: 'Contribution submitted, pending signatory approval',
-    contribution_id: result.lastID
+    contribution_id: contributionId
   });
 };
 
@@ -182,4 +189,14 @@ exports.getBalances = async (req, res) => {
       balance: roundMoney(Math.max(expected - r.total_paid, 0))
     }))
   );
+};
+
+exports.getContributionProof = async (req, res) => {
+  const contributionId = parseInt(req.params.contributionId, 10);
+  const contribution = await getDb().get('SELECT id FROM contributions WHERE id = ? AND group_id = ?', [
+    contributionId,
+    req.groupId
+  ]);
+  if (!contribution) throw new HttpError(404, 'Contribution not found');
+  await sendProof(res, { kind: 'contribution', refId: contributionId, groupId: req.groupId });
 };

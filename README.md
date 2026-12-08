@@ -19,7 +19,7 @@ Groups register, enroll members, record monthly contributions and loans, track e
 | Two signatories | A group can have at most two; loans cannot be requested until it has both |
 | Loans need both signatories | Two *different* signatories must approve before a loan can be disbursed |
 | Members declare payments, signatories confirm | Contributions and loan repayments start as `pending` and count only once a signatory (not the payer) approves |
-| Proof of payment | Optional JPEG/PNG/PDF upload (max 5MB) on contributions and repayments |
+| Proof of payment | Optional JPEG/PNG/PDF upload (max 5MB, stored in the database, visible only to group members) on contributions and repayments |
 | Year-end report | Payout per member = contributions + equal share of all interest, minus any loan still owed; also most/least interest |
 
 ## Tech stack
@@ -49,7 +49,7 @@ npm run dev                 # http://localhost:5000  (health: /health)
 # 2. Frontend (new terminal)
 cd Frontend
 npm install
-npm run dev                 # http://localhost:5173 (proxies /api and /uploads to :5000)
+npm run dev                 # http://localhost:5173 (proxies /api to :5000)
 ```
 
 The tables are created automatically on first start. In development a system admin (`admin@remmogo.com` / `Admin@123`) is created automatically; it is not needed to use the app.
@@ -64,14 +64,18 @@ The tables are created automatically on first start. In development a system adm
 
 ## Environment variables
 
-Backend (`Backend/.env`): `PORT`, `JWT_SECRET` (required in production), `JWT_EXPIRE`, `CORS_ORIGIN` (comma-separated frontend URLs), `DB_SERVER` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_ENCRYPT` / `DB_TRUST_SERVER_CERTIFICATE` (or a single `DB_CONNECTION_STRING`), `UPLOAD_DIR`, optional `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+Backend (`Backend/.env`): `PORT`, `JWT_SECRET` (required in production), `JWT_EXPIRE`, `CORS_ORIGIN` (comma-separated frontend URLs), `DB_SERVER` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_ENCRYPT` / `DB_TRUST_SERVER_CERTIFICATE` (or a single `DB_CONNECTION_STRING`), optional `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
 Frontend (`Frontend/.env`): `VITE_API_BASE_URL` (e.g. `https://your-api.onrender.com/api`).
 
 ## Deployment
 
-- **Database:** create an empty SQL Server database (Azure SQL Database has a free tier) and allow connections from Render. The tables are created on first start.
-- **Backend (Render):** `render.yaml` defines the service (root `Backend`). Set `DB_CONNECTION_STRING`, and `CORS_ORIGIN` to your Vercel URL. Uploaded proof-of-payment files are stored on the disk at `/var/data/uploads`; Render's free plan has no persistent disk, so on the free plan those files are lost on redeploy.
-- **Frontend (Vercel):** root `Frontend`, set `VITE_API_BASE_URL` to the Render URL + `/api`. `vercel.json` rewrites all paths to `index.html` for React Router.
+Three pieces: **Azure SQL Database** (data), **Render** (API), **Vercel** (website).
+
+1. **Database - Azure SQL Database (free offer).** Create a database named `re_mmogo` with SQL authentication, then add a server firewall rule so Render can connect (Networking -> Firewall rules). Note the server name (`xxxx.database.windows.net`), admin login and password. The free tier pauses after 15 minutes idle; the API retries while it wakes, so the first request after a pause can take about a minute.
+2. **API - Render.** New -> Blueprint -> pick this repo (it reads `render.yaml`). Fill in `DB_SERVER`, `DB_USER`, `DB_PASSWORD`. Set `CORS_ORIGIN` to your Vercel URL. Check `https://<your-service>.onrender.com/health` shows `"database":"ready"`. Free Render services sleep after 15 minutes idle (about a minute to wake).
+3. **Website - Vercel.** Import the repo, set **Root Directory** to `Frontend`, and add the environment variable `VITE_API_BASE_URL` = `https://<your-service>.onrender.com/api`, then deploy. `vercel.json` makes page refreshes work with React Router.
+
+Proof-of-payment files are stored inside the database, so they survive redeploys and sleeping (Render's free plan has no persistent disk).
 
 ## API overview
 
@@ -84,7 +88,7 @@ All routes except register/login need `Authorization: Bearer <token>`. Errors ar
 | `POST /api/groups`, `GET /api/groups` | Register group / my groups |
 | `GET/PUT/DELETE /api/groups/:id`, `GET /api/groups/:id/summary` | Group details, update, delete, dashboard figures |
 | `GET/POST /api/groups/:id/members`, `PUT/DELETE .../members/:userId` | List, enroll, update, remove members |
-| `GET/POST /api/groups/:id/contributions` | List / submit (multipart, `proof` file) |
+| `GET/POST /api/groups/:id/contributions` | List / submit (multipart, `proof` file); `GET .../contributions/:cid/proof` downloads the proof |
 | `GET .../contributions/pending`, `/summary`, `/balances` | Approval queue, totals, per-member balances |
 | `PUT .../contributions/:cid/approve` and `/reject` | Signatory decision |
 | `GET/POST /api/groups/:id/loans` | List / request loan |

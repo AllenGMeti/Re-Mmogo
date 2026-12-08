@@ -4,7 +4,7 @@ React + Vite single-page app for Re-Mmogo. See the [root README](../README.md) f
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173 (proxies /api and /uploads to http://localhost:5000)
+npm run dev      # http://localhost:5173 (proxies /api to http://localhost:5000)
 npm run build    # production build in dist/
 ```
 

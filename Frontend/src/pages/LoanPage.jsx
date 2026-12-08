@@ -3,7 +3,7 @@ import FormMessage from "../components/common/FormMessage";
 import NeedsGroup from "../components/common/NeedsGroup";
 import { useAuth } from "../context/AuthContext";
 import { useGroup } from "../context/GroupContext";
-import { fileUrl } from "../config/api";
+import apiClient from "../services/ApiClient";
 import useForm from "../hooks/useForm";
 import loanService from "../services/loanService";
 import { formatDate, formatMoney, statusClass } from "../utils/format";
@@ -91,6 +91,14 @@ function Loans({ group, isSignatory }) {
     const reason = window.prompt("Reason for rejecting?");
     if (reason === null) return;
     signatoryAction(() => call(reason), "Rejected.");
+  };
+
+  const viewProof = async (paymentId) => {
+    try {
+      await apiClient.openFile(`/groups/${group.id}/loans/payments/${paymentId}/proof`);
+    } catch (error) {
+      flash(error.message || "Unable to open the proof of payment.", true);
+    }
   };
 
   const openHistory = async (loan) => {
@@ -307,7 +315,7 @@ function Loans({ group, isSignatory }) {
                       <td>{formatDate(p.payment_date)}</td>
                       <td>
                         {p.proof_of_payment ? (
-                          <a href={fileUrl(p.proof_of_payment)} target="_blank" rel="noreferrer">View</a>
+                          <button type="button" className="secondary" onClick={() => viewProof(p.id)}>View</button>
                         ) : "-"}
                       </td>
                       <td>

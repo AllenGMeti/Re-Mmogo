@@ -7,7 +7,6 @@ const rateLimit = require('express-rate-limit');
 const multer = require('multer');
 
 const { initializeDatabase, isUniqueViolation } = require('./database/database');
-const { uploadDir } = require('./middleware/upload');
 const { getSecret } = require('./config/jwt');
 
 getSecret(); // fails fast in production if JWT_SECRET is missing
@@ -33,11 +32,24 @@ app.use(
 );
 if (process.env.NODE_ENV !== 'test') app.use(morgan('dev'));
 app.use(express.json());
-app.use('/uploads', express.static(uploadDir));
 
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, max: 100, standardHeaders: true, legacyHeaders: false }));
 
-app.get('/health', (req, res) => res.json({ status: 'OK', timestamp: new Date().toISOString() }));
+// The server starts listening before the database is ready (a paused Azure SQL database can take a
+// minute to wake), so API calls get a clear 503 until it is.
+let databaseReady = false;
+app.setDatabaseReady = (ready) => {
+  databaseReady = ready;
+};
+
+app.get('/health', (req, res) => res.json({ status: 'OK', database: databaseReady ? 'ready' : 'starting', timestamp: new Date().toISOString() }));
+
+app.use('/api', (req, res, next) => {
+  if (!databaseReady) {
+    return res.status(503).json({ error: 'The database is starting up. Please try again in a moment.' });
+  }
+  next();
+});
 
 app.get('/', (req, res) => {
   res.json({
@@ -80,16 +92,19 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 
 if (require.main === module) {
+  const server = app.listen(PORT, () => console.log(`Re-Mmogo API listening on port ${PORT}`));
+  server.on('error', (error) => {
+    console.error(error.code === 'EADDRINUSE' ? `Port ${PORT} is already in use` : error);
+    process.exit(1);
+  });
+
   initializeDatabase()
     .then(() => {
-      const server = app.listen(PORT, () => console.log(`Re-Mmogo API listening on port ${PORT}`));
-      server.on('error', (error) => {
-        console.error(error.code === 'EADDRINUSE' ? `Port ${PORT} is already in use` : error);
-        process.exit(1);
-      });
+      app.setDatabaseReady(true);
+      console.log('Database connected');
     })
     .catch((error) => {
-      console.error('Failed to initialize database:', error);
+      console.error('Failed to initialize database:', error.message);
       process.exit(1);
     });
 }

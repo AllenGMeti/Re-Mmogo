@@ -25,6 +25,7 @@ router.post('/', requireMember, createLoanValidation, validate, asyncHandler(con
 // Static paths before /:loanId routes
 router.get('/pending', requireSignatory, asyncHandler(controller.getPendingLoans));
 router.get('/payments/pending', requireSignatory, asyncHandler(controller.getPendingPayments));
+router.get('/payments/:paymentId/proof', requireGroupAccess, asyncHandler(controller.getPaymentProof));
 router.put('/payments/:paymentId/approve', requireSignatory, asyncHandler(controller.approveLoanPayment));
 router.put('/payments/:paymentId/reject', requireSignatory, asyncHandler(controller.rejectLoanPayment));
 

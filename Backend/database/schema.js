@@ -106,6 +106,21 @@ const TABLES = [
 )`
   },
   {
+    // Proof-of-payment files are stored here, not on disk, so they survive redeploys and
+    // hosts without a persistent disk. Kept out of the main tables so list queries stay light.
+    name: 'payment_proofs',
+    ddl: `CREATE TABLE payment_proofs (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  group_id INT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  kind NVARCHAR(20) NOT NULL,
+  ref_id INT NOT NULL,
+  file_name NVARCHAR(255) NULL,
+  mime_type NVARCHAR(100) NOT NULL,
+  data VARBINARY(MAX) NOT NULL,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
+)`
+  },
+  {
     name: 'audit_logs',
     ddl: `CREATE TABLE audit_logs (
   id INT IDENTITY(1,1) PRIMARY KEY,
@@ -126,6 +141,7 @@ const INDEXES = [
   { name: 'idx_group_members_user', ddl: `CREATE INDEX idx_group_members_user ON group_members(user_id)` },
   { name: 'idx_contributions_group_member', ddl: `CREATE INDEX idx_contributions_group_member ON contributions(group_id, member_id)` },
   { name: 'idx_loans_group_status', ddl: `CREATE INDEX idx_loans_group_status ON loans(group_id, status)` },
+  { name: 'idx_payment_proofs_ref', ddl: `CREATE INDEX idx_payment_proofs_ref ON payment_proofs(kind, ref_id)` },
   { name: 'idx_loan_payments_loan', ddl: `CREATE INDEX idx_loan_payments_loan ON loan_payments(loan_id)` },
   // One live (non-rejected) contribution per member per month
   { name: 'uq_contribution_month', ddl: `CREATE UNIQUE INDEX uq_contribution_month ON contributions(group_id, member_id, [month], [year]) WHERE status <> 'rejected'` }

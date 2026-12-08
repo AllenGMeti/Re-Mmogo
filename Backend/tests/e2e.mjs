@@ -34,6 +34,21 @@ const own=await mk(b.token,1000,10); r=await call('PUT',`/api/groups/${g}/contri
 r=await call('PUT',`/api/groups/${g}/contributions/${own.j.contribution_id}/approve`,a.token); ok(r.s===200,'other signatory approves');
 r=await call('GET',`/api/groups/${g}/contributions/balances?year=2026`,a.token); ok(r.s===200&&r.j.length===3,'balances');
 r=await call('GET',`/api/groups/${g}/summary`,a.token); console.log(r.j);
+// proof of payment upload + authenticated download
+{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==','base64');
+  const form=new FormData(); form.append('amount','1000'); form.append('month','9'); form.append('year','2026');
+  form.append('proof',new Blob([png],{type:'image/png'}),'receipt.png');
+  const up=await fetch(B+`/api/groups/${g}/contributions`,{method:'POST',headers:{Authorization:'Bearer '+c},body:form});
+  const upj=await up.json(); ok(up.status===201,'contribution with proof uploads');
+  const dl=await fetch(B+`/api/groups/${g}/contributions/${upj.contribution_id}/proof`,{headers:{Authorization:'Bearer '+a.token}});
+  const bytes=Buffer.from(await dl.arrayBuffer());
+  ok(dl.status===200&&dl.headers.get('content-type')==='image/png'&&bytes.equals(png),'proof downloads byte-for-byte');
+  const anon=await fetch(B+`/api/groups/${g}/contributions/${upj.contribution_id}/proof`); ok(anon.status===401,'proof needs a login');
+  const out=await fetch(B+`/api/groups/${g}/contributions/${upj.contribution_id}/proof`,{headers:{Authorization:'Bearer '+o.token}}); ok(out.status===403,'outsider cannot read proof');
+  const bad=new FormData(); bad.append('amount','1000'); bad.append('month','8'); bad.append('year','2026'); bad.append('proof',new Blob(['x'],{type:'text/plain'}),'x.txt');
+  const badr=await fetch(B+`/api/groups/${g}/contributions`,{method:'POST',headers:{Authorization:'Bearer '+c},body:bad}); ok(badr.status===400,'bad file type rejected');
+}
 // loans
 r=await call('POST',`/api/groups/${g}/loans`,c,{principal_amount:1000,notes:'fees'}); ok(r.s===201,'loan apply'); const lid=r.j.loan_id;
 r=await call('PUT',`/api/groups/${g}/loans/${lid}/disburse`,a.token); ok(r.s===400,'cannot disburse unapproved');
