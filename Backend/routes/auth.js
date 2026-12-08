@@ -1,25 +1,34 @@
-// this file contains the routes for authentication and other relations
+// Authentication routes: /api/auth
 const express = require('express');
-const router = express.Router();
-const authController = require('../controllers/authController');
 const { body } = require('express-validator');
+const authController = require('../controllers/authController');
+const { authenticateToken } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const { asyncHandler } = require('../utils/http');
 
-// Make sure you have these validation rules
+const router = express.Router();
+
+const emailRule = body('email').isEmail().withMessage('A valid email is required').normalizeEmail({ gmail_remove_dots: false });
+
 const registerValidation = [
-  body('email').isEmail().normalizeEmail(),
-  body('password').isLength({ min: 6 }),
-  body('full_name').notEmpty().trim()
+  body('full_name').trim().notEmpty().withMessage('Full name is required'),
+  emailRule,
+  body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters')
 ];
 
 const loginValidation = [
-  body('email').isEmail().normalizeEmail(),
-  body('password').notEmpty()
+  emailRule,
+  body('password').notEmpty().withMessage('Password is required')
 ];
 
-// Routes
-router.post('/register', registerValidation, authController.register);
-router.post('/login', loginValidation, authController.login);
-router.get('/me', authController.getCurrentUser);
+const passwordValidation = [
+  body('current_password').notEmpty().withMessage('Current password is required'),
+  body('new_password').isLength({ min: 6 }).withMessage('New password must be at least 6 characters')
+];
 
-// Make sure you export the router
+router.post('/register', registerValidation, validate, asyncHandler(authController.register));
+router.post('/login', loginValidation, validate, asyncHandler(authController.login));
+router.get('/me', authenticateToken, asyncHandler(authController.getCurrentUser));
+router.put('/password', authenticateToken, passwordValidation, validate, asyncHandler(authController.changePassword));
+
 module.exports = router;

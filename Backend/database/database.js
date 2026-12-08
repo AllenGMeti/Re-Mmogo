@@ -1,245 +1,122 @@
-const sqlite3 = require('sqlite3');
-const { open } = require('sqlite');
-const path = require('path');
+// Database access layer for SQL Server.
+// Controllers use getDb().get / all / run with "?" placeholders and never touch the driver directly.
+const { AsyncLocalStorage } = require('async_hooks');
 const bcrypt = require('bcryptjs');
+const { TABLES, INDEXES } = require('./schema');
 
-let db;
+let driver;
+let baseAdapter;
 
-const initializeDatabase = async () => {
-  const databasePath = process.env.DATABASE_PATH || path.join(__dirname, 're_mmogo.db');
+// Inside withTransaction(), getDb() returns an adapter bound to that transaction,
+// so models and controllers join it automatically.
+const transactionContext = new AsyncLocalStorage();
 
-  db = await open({
-    filename: databasePath,
-    driver: sqlite3.Database
-  });
-
-  // Enable foreign keys
-  await db.run('PRAGMA foreign_keys = ON');
-
-  // Create all tables
-  await createTables();
-  
-  // Insert default data
-  await seedDefaultData();
-
-  return db;
+// "?" placeholders -> @p1, @p2 ... (the driver binds them by name)
+const toNamedParams = (text) => {
+  let index = 0;
+  return text.replace(/\?/g, () => `@p${++index}`);
 };
 
-const createTables = async () => {
-  // Users table - stores all user accounts
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email VARCHAR(255) UNIQUE NOT NULL,
-      password VARCHAR(255) NOT NULL,
-      full_name VARCHAR(255) NOT NULL,
-      role VARCHAR(50) DEFAULT 'member',
-      is_signatory BOOLEAN DEFAULT 0,
-      group_id INTEGER,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
+const makeAdapter = (activeDriver, tx) => ({
+  async get(text, params = []) {
+    const { rows } = await activeDriver.run(toNamedParams(text), params, { tx });
+    return rows[0];
+  },
+  async all(text, params = []) {
+    const { rows } = await activeDriver.run(toNamedParams(text), params, { tx });
+    return rows;
+  },
+  // Returns { lastID, changes }. lastID is only set for INSERTs.
+  async run(text, params = []) {
+    const insert = /^\s*insert\b/i.test(text);
+    const { lastID, changes } = await activeDriver.run(toNamedParams(text), params, { tx, insert });
+    return { lastID, changes };
+  }
+});
 
-  // Groups table - stores motshelo groups
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS groups (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name VARCHAR(255) NOT NULL,
-      registration_number VARCHAR(100) UNIQUE,
-      description TEXT,
-      monthly_contribution DECIMAL(10,2) DEFAULT 1000.00,
-      interest_rate DECIMAL(5,2) DEFAULT 20.00,
-      target_interest DECIMAL(10,2) DEFAULT 5000.00,
-      created_by INTEGER,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (created_by) REFERENCES users(id)
-    )
-  `);
+// Pass `options.driver` to use another driver (the test-suite does this).
+const initializeDatabase = async (options = {}) => {
+  driver = options.driver || require('./mssqlDriver')();
+  await driver.connect();
+  baseAdapter = makeAdapter(driver, undefined);
 
-  // Members table - stores member details (linked to users and groups)
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS members (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL,
-      group_id INTEGER NOT NULL,
-      full_name VARCHAR(255) NOT NULL,
-      email VARCHAR(255) NOT NULL,
-      phone_number VARCHAR(20),
-      member_number VARCHAR(50) UNIQUE,
-      join_date DATE DEFAULT CURRENT_DATE,
-      status VARCHAR(50) DEFAULT 'active',
-      total_contributions DECIMAL(10,2) DEFAULT 0,
-      total_interest_earned DECIMAL(10,2) DEFAULT 0,
-      address TEXT,
-      occupation VARCHAR(100),
-      id_number VARCHAR(50),
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      UNIQUE(email, group_id)
-    )
-  `);
+  await createSchema();
+  await seedDefaultData();
+  return baseAdapter;
+};
 
-  // Group Members table - Links users to groups
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS group_members (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      group_id INTEGER NOT NULL,
-      user_id INTEGER NOT NULL,
-      member_number VARCHAR(50) UNIQUE,
-      join_date DATE DEFAULT CURRENT_DATE,
-      status VARCHAR(50) DEFAULT 'active',
-      total_contributions DECIMAL(10,2) DEFAULT 0,
-      total_interest_earned DECIMAL(10,2) DEFAULT 0,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-      UNIQUE(group_id, user_id)
-    )
-  `);
-
-  // Contributions table - records monthly contributions
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS contributions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      group_id INTEGER NOT NULL,
-      member_id INTEGER NOT NULL,
-      amount DECIMAL(10,2) NOT NULL,
-      month INTEGER,
-      year INTEGER,
-      payment_date DATE,
-      proof_of_payment VARCHAR(500),
-      status VARCHAR(50) DEFAULT 'pending',
-      approved_by INTEGER,
-      approved_at DATETIME,
-      notes TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (approved_by) REFERENCES users(id)
-    )
-  `);
-
-  // Loans table - records loan applications
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS loans (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      group_id INTEGER NOT NULL,
-      member_id INTEGER NOT NULL,
-      principal_amount DECIMAL(10,2) NOT NULL,
-      balance DECIMAL(10,2) NOT NULL,
-      interest_rate DECIMAL(5,2) DEFAULT 20.00,
-      monthly_interest DECIMAL(10,2),
-      status VARCHAR(50) DEFAULT 'pending',
-      application_date DATE DEFAULT CURRENT_DATE,
-      approval_date DATE,
-      approved_by_signatory1 INTEGER,
-      approved_by_signatory2 INTEGER,
-      disbursement_date DATE,
-      total_paid DECIMAL(10,2) DEFAULT 0,
-      notes TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (approved_by_signatory1) REFERENCES users(id),
-      FOREIGN KEY (approved_by_signatory2) REFERENCES users(id)
-    )
-  `);
-
-  // Loan payments table - records loan repayments
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS loan_payments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      loan_id INTEGER NOT NULL,
-      member_id INTEGER NOT NULL,
-      amount DECIMAL(10,2) NOT NULL,
-      interest_paid DECIMAL(10,2),
-      principal_paid DECIMAL(10,2),
-      payment_date DATE,
-      proof_of_payment VARCHAR(500),
-      status VARCHAR(50) DEFAULT 'pending',
-      approved_by INTEGER,
-      approved_at DATETIME,
-      notes TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE CASCADE,
-      FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (approved_by) REFERENCES users(id)
-    )
-  `);
-
-  // Audit logs table - tracks all actions
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER,
-      action VARCHAR(255),
-      entity_type VARCHAR(100),
-      entity_id INTEGER,
-      details TEXT,
-      ip_address VARCHAR(45),
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id)
-    )
-  `);
-
-  console.log('All database tables created successfully');
-  console.log('- users table: stores user accounts');
-  console.log('- groups table: stores motshelo groups');
-  console.log('- group_members table: links users to groups (CRITICAL)');
-  console.log('- contributions table: records monthly payments');
-  console.log('- loans table: stores loan applications');
-  console.log('- loan_payments table: tracks repayments');
-  console.log('- audit_logs table: tracks user actions');
+const createSchema = async () => {
+  for (const table of TABLES) {
+    if (!(await driver.tableExists(table.name))) {
+      await driver.ddl(table.ddl);
+    }
+  }
+  for (const index of INDEXES) {
+    if (!(await driver.indexExists(index.name))) {
+      await driver.ddl(index.ddl);
+    }
+  }
 };
 
 const seedDefaultData = async () => {
-  // Check if admin user exists
-  const adminExists = await db.get('SELECT id FROM users WHERE email = ?', ['admin@remmogo.com']);
-  
-  if (!adminExists) {
-    const hashedPassword = await bcrypt.hash('Admin@123', 10);
-    await db.run(
-      'INSERT INTO users (email, password, full_name, role, is_signatory) VALUES (?, ?, ?, ?, ?)',
-      ['admin@remmogo.com', hashedPassword, 'System Administrator', 'admin', 1]
-    );
-    console.log('Default admin user created');
+  const isProduction = process.env.NODE_ENV === 'production';
+  const adminPassword = process.env.ADMIN_PASSWORD || (isProduction ? null : 'Admin@123');
+  const adminEmail = process.env.ADMIN_EMAIL || 'admin@remmogo.com';
+
+  if (!adminPassword) {
+    console.log('No ADMIN_PASSWORD set - skipping default admin account');
+    return;
   }
 
-  // Create a demo group if none exists
-  const groupExists = await db.get('SELECT id FROM groups LIMIT 1');
-  if (!groupExists) {
-    const adminUser = await db.get('SELECT id FROM users WHERE email = ?', ['admin@remmogo.com']);
-    
-    // Create demo group
-    const result = await db.run(
-      'INSERT INTO groups (name, registration_number, description, created_by) VALUES (?, ?, ?, ?)',
-      ['Demo Motshelo Group', 'REG001', 'Demo group for testing purposes', adminUser.id]
+  const adminExists = await baseAdapter.get('SELECT id FROM users WHERE email = ?', [adminEmail]);
+  if (!adminExists) {
+    const hashedPassword = await bcrypt.hash(adminPassword, 10);
+    await baseAdapter.run(
+      `INSERT INTO users (email, password, full_name, role) VALUES (?, ?, ?, 'admin')`,
+      [adminEmail, hashedPassword, 'System Administrator']
     );
-    
-    // Add admin as a member of the group
-    await db.run(
-      `INSERT INTO group_members (group_id, user_id, member_number, status)
-       VALUES (?, ?, ?, ?)`,
-      [result.lastID, adminUser.id, 'MEM001', 'active']
-    );
-    
-    // Update user's group_id
-    await db.run('UPDATE users SET group_id = ? WHERE id = ?', [result.lastID, adminUser.id]);
-    
-    console.log('Demo group created with admin as member');
+    console.log(`Default admin user created (${adminEmail})`);
   }
 };
 
 const getDb = () => {
-  if (!db) {
+  const inTransaction = transactionContext.getStore();
+  if (inTransaction) return inTransaction;
+  if (!baseAdapter) {
     throw new Error('Database not initialized. Call initializeDatabase first.');
   }
-  return db;
+  return baseAdapter;
 };
 
-module.exports = { initializeDatabase, getDb };
+// Runs fn(db) in a transaction; rolls back if it throws.
+const withTransaction = async (fn) => {
+  const existing = transactionContext.getStore();
+  if (existing) return fn(existing); // already inside one: join it
+
+  const tx = await driver.begin();
+  const adapter = makeAdapter(driver, tx);
+  try {
+    const result = await transactionContext.run(adapter, () => fn(adapter));
+    await driver.commit(tx);
+    return result;
+  } catch (error) {
+    try {
+      await driver.rollback(tx);
+    } catch (rollbackError) {
+      console.error('Rollback failed:', rollbackError.message);
+    }
+    throw error;
+  }
+};
+
+// SQL Server error numbers 2601 / 2627 are unique-index / unique-constraint violations
+const isUniqueViolation = (error) => error && (error.number === 2627 || error.number === 2601);
+
+const audit = async (connection, userId, action, entityType, entityId, details) => {
+  await connection.run(
+    `INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?)`,
+    [userId, action, entityType, entityId, details ? JSON.stringify(details) : null]
+  );
+};
+
+module.exports = { initializeDatabase, getDb, withTransaction, audit, isUniqueViolation };

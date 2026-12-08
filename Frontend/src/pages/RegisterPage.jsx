@@ -1,131 +1,81 @@
-import React, { Component } from "react";
+import React, { useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import FormMessage from "../components/common/FormMessage";
-import { AuthContext } from "../context/AuthContext";
+import { useAuth } from "../context/AuthContext";
+import useForm from "../hooks/useForm";
 import { hasErrors, validateEmail, validateRequired } from "../utils/validators";
 
-class RegisterPage extends Component {
-  static contextType = AuthContext;
+export default function RegisterPage() {
+  const { isAuthenticated, register } = useAuth();
+  const { form, handleChange } = useForm({ fullName: "", email: "", password: "" });
+  const [errors, setErrors] = useState({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
 
-  state = {
-    form: {
-      fullName: "",
-      email: "",
-      password: "",
-      role: "member"
-    },
-    errors: {},
-    isSubmitting: false,
-    formError: ""
-  };
-
-  handleChange = (event) => {
-    const { name, value } = event.target;
-    this.setState((current) => ({
-      form: {
-        ...current.form,
-        [name]: value
-      }
-    }));
-  };
-
-  validateForm() {
-    const errors = validateRequired(["fullName", "email", "password", "role"], this.state.form);
-    const emailError = validateEmail(this.state.form.email);
-
-    if (emailError) {
-      errors.email = emailError;
-    }
-
-    if (String(this.state.form.password).length < 6) {
-      errors.password = "Password must be at least 6 characters.";
-    }
-
-    return errors;
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />;
   }
 
-  handleSubmit = async (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
-    const errors = this.validateForm();
+    const found = validateRequired(["fullName", "email", "password"], form);
+    const emailError = validateEmail(form.email);
+    if (emailError) found.email = emailError;
+    if (form.password && form.password.length < 6) {
+      found.password = "Password must be at least 6 characters.";
+    }
 
-    if (hasErrors(errors)) {
-      this.setState({ errors, formError: "" });
+    if (hasErrors(found)) {
+      setErrors(found);
+      setFormError("");
       return;
     }
 
-    this.setState({ isSubmitting: true, errors: {}, formError: "" });
-
+    setIsSubmitting(true);
+    setErrors({});
+    setFormError("");
     try {
-      await this.context.register(this.state.form);
+      await register({ ...form, email: form.email.trim(), fullName: form.fullName.trim() });
     } catch (error) {
-      this.setState({ formError: error.message || "Unable to register." });
-    } finally {
-      this.setState({ isSubmitting: false });
+      setFormError(error.message || "Unable to register.");
+      setIsSubmitting(false);
     }
   };
 
-  render() {
-    if (this.context.isAuthenticated) {
-      return <Navigate to="/dashboard" replace />;
-    }
+  const field = (name, label, type = "text", autoComplete) => (
+    <>
+      <label htmlFor={name}>{label}</label>
+      <input
+        id={name}
+        name={name}
+        type={type}
+        autoComplete={autoComplete}
+        value={form[name]}
+        onChange={handleChange}
+        aria-invalid={Boolean(errors[name])}
+        aria-describedby={errors[name] ? `${name}-error` : undefined}
+      />
+      {errors[name] && <small id={`${name}-error`}>{errors[name]}</small>}
+    </>
+  );
 
-    const { form, errors, isSubmitting, formError } = this.state;
+  return (
+    <main className="public-page">
+      <h1>Create Account</h1>
+      <form onSubmit={handleSubmit} noValidate>
+        {field("fullName", "Full Name", "text", "name")}
+        {field("email", "Email", "email", "email")}
+        {field("password", "Password", "password", "new-password")}
 
-    return (
-      <main className="public-page">
-        <h1>Create Account</h1>
-        <form onSubmit={this.handleSubmit} noValidate>
-          <label htmlFor="fullName">Full Name</label>
-          <input
-            id="fullName"
-            name="fullName"
-            value={form.fullName}
-            onChange={this.handleChange}
-            aria-invalid={Boolean(errors.fullName)}
-          />
-          {errors.fullName && <small>{errors.fullName}</small>}
+        <button type="submit" disabled={isSubmitting}>
+          {isSubmitting ? "Creating account..." : "Register"}
+        </button>
+      </form>
 
-          <label htmlFor="email">Email</label>
-          <input
-            id="email"
-            name="email"
-            type="email"
-            value={form.email}
-            onChange={this.handleChange}
-            aria-invalid={Boolean(errors.email)}
-          />
-          {errors.email && <small>{errors.email}</small>}
-
-          <label htmlFor="password">Password</label>
-          <input
-            id="password"
-            name="password"
-            type="password"
-            value={form.password}
-            onChange={this.handleChange}
-            aria-invalid={Boolean(errors.password)}
-          />
-          {errors.password && <small>{errors.password}</small>}
-
-          <label htmlFor="role">Role</label>
-          <select id="role" name="role" value={form.role} onChange={this.handleChange}>
-            <option value="member">Member</option>
-            <option value="signatory">Signatory</option>
-            <option value="admin">Admin</option>
-          </select>
-
-          <button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? "Creating account..." : "Register"}
-          </button>
-        </form>
-
-        <FormMessage error={formError} />
-        <p>
-          Already registered? <Link to="/login">Login here</Link>
-        </p>
-      </main>
-    );
-  }
+      <FormMessage error={formError} />
+      <p>
+        Already registered? <Link to="/login">Login here</Link>
+      </p>
+    </main>
+  );
 }
-
-export default RegisterPage;

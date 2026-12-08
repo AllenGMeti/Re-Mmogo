@@ -1,8 +1,16 @@
 import apiClient from "./ApiClient";
 
 class ReportService {
-  getYearEndReport(groupId) {
-    return apiClient.get(`/reports/year-end?groupId=${groupId}`);
+  getYearEndReport(groupId, year) {
+    return apiClient.get(`/groups/${groupId}/reports/year-end?year=${year}`);
+  }
+
+  getContributionReport(groupId, year) {
+    return apiClient.get(`/groups/${groupId}/reports/contribution-report?year=${year}`);
+  }
+
+  getLoanReport(groupId) {
+    return apiClient.get(`/groups/${groupId}/reports/loan-report`);
   }
 }
 

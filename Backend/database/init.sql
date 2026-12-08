@@ -1,148 +1,128 @@
--- Complete database schema for re_mmogo.db
+-- Re-Mmogo schema (SQL Server / T-SQL).
+-- Applied automatically on startup by database/database.js; kept here for documentation.
+-- Create an empty database first, e.g.:  CREATE DATABASE re_mmogo;
+USE re_mmogo;
+GO
 
--- Users table
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  email VARCHAR(255) UNIQUE NOT NULL,
-  password VARCHAR(255) NOT NULL,
-  full_name VARCHAR(255) NOT NULL,
-  role VARCHAR(50) DEFAULT 'member',
-  is_signatory BOOLEAN DEFAULT 0,
-  group_id INTEGER,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE SET NULL
+CREATE TABLE users (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  email NVARCHAR(255) NOT NULL UNIQUE,
+  password NVARCHAR(255) NOT NULL,
+  full_name NVARCHAR(255) NOT NULL,
+  role NVARCHAR(50) NOT NULL DEFAULT 'member',
+  group_id INT NULL,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
+  updated_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
 );
+GO
 
--- Groups table
-CREATE TABLE IF NOT EXISTS groups (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name VARCHAR(255) NOT NULL,
-  registration_number VARCHAR(100) UNIQUE,
-  description TEXT,
-  monthly_contribution DECIMAL(10,2) DEFAULT 1000.00,
-  interest_rate DECIMAL(5,2) DEFAULT 20.00,
-  target_interest DECIMAL(10,2) DEFAULT 5000.00,
-  created_by INTEGER,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (created_by) REFERENCES users(id)
+CREATE TABLE groups (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  name NVARCHAR(255) NOT NULL,
+  registration_number NVARCHAR(100) NULL,
+  description NVARCHAR(MAX) NULL,
+  monthly_contribution DECIMAL(10,2) NOT NULL DEFAULT 1000.00,
+  interest_rate DECIMAL(5,2) NOT NULL DEFAULT 20.00,
+  target_interest DECIMAL(10,2) NOT NULL DEFAULT 5000.00,
+  created_by INT NULL REFERENCES users(id),
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
+  updated_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
 );
+GO
 
-  -- Members table 
-    CREATE TABLE IF NOT EXISTS members (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL,
-      group_id INTEGER NOT NULL,
-      full_name VARCHAR(255) NOT NULL,
-      email VARCHAR(255) NOT NULL,
-      phone_number VARCHAR(20),
-      member_number VARCHAR(50) UNIQUE,
-      join_date DATE DEFAULT CURRENT_DATE,
-      status VARCHAR(50) DEFAULT 'active',
-      total_contributions DECIMAL(10,2) DEFAULT 0,
-      total_interest_earned DECIMAL(10,2) DEFAULT 0,
-      address TEXT,
-      occupation VARCHAR(100),
-      id_number VARCHAR(50),
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      UNIQUE(email, group_id)
-    );
-    
---membership table
+CREATE TABLE group_members (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  group_id INT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  member_number NVARCHAR(50) NULL,
+  is_signatory BIT NOT NULL DEFAULT 0,
+  join_date DATE NOT NULL DEFAULT (CAST(GETDATE() AS DATE)),
+  status NVARCHAR(50) NOT NULL DEFAULT 'active',
+  total_contributions DECIMAL(10,2) NOT NULL DEFAULT 0,
+  total_interest_earned DECIMAL(10,2) NOT NULL DEFAULT 0,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
+  CONSTRAINT uq_group_user UNIQUE (group_id, user_id)
+);
+GO
 
-CREATE TABLE IF NOT EXISTS group_members (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      group_id INTEGER NOT NULL,
-      user_id INTEGER NOT NULL,
-      member_number VARCHAR(50) UNIQUE,
-      join_date DATE DEFAULT CURRENT_DATE,
-      status VARCHAR(50) DEFAULT 'active',
-      total_contributions DECIMAL(10,2) DEFAULT 0,
-      total_interest_earned DECIMAL(10,2) DEFAULT 0,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-      UNIQUE(group_id, user_id)
-    );
-
- -- Contributions table
-     CREATE TABLE IF NOT EXISTS contributions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      group_id INTEGER NOT NULL,
-      member_id INTEGER NOT NULL,
-      amount DECIMAL(10,2) NOT NULL,
-      month INTEGER,
-      year INTEGER,
-      payment_date DATE,
-      proof_of_payment VARCHAR(500),
-      status VARCHAR(50) DEFAULT 'pending',
-      approved_by INTEGER,
-      approved_at DATETIME,
-      notes TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-      FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (approved_by) REFERENCES users(id)
-    );
-
--- Loans table
-CREATE TABLE IF NOT EXISTS loans (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  group_id INTEGER NOT NULL,
-  member_id INTEGER NOT NULL,
+CREATE TABLE contributions (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  group_id INT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  member_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   amount DECIMAL(10,2) NOT NULL,
-  interest_rate DECIMAL(5,2) DEFAULT 20.00,
-  term_months INTEGER DEFAULT 6,
-  status VARCHAR(50) DEFAULT 'pending',
-  application_date DATE DEFAULT CURRENT_DATE,
-  approval_date DATE,
-  approved_by INTEGER,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
-  FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
-  FOREIGN KEY (approved_by) REFERENCES users(id)
+  [month] INT NULL,
+  [year] INT NULL,
+  payment_date DATE NULL,
+  proof_of_payment NVARCHAR(500) NULL,
+  status NVARCHAR(50) NOT NULL DEFAULT 'pending',
+  approved_by INT NULL REFERENCES users(id),
+  approved_at DATETIME2 NULL,
+  notes NVARCHAR(MAX) NULL,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
 );
+GO
 
--- Loan payments table
-   CREATE TABLE IF NOT EXISTS loan_payments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      loan_id INTEGER NOT NULL,
-      member_id INTEGER NOT NULL,
-      amount DECIMAL(10,2) NOT NULL,
-      interest_paid DECIMAL(10,2),
-      principal_paid DECIMAL(10,2),
-      payment_date DATE,
-      proof_of_payment VARCHAR(500),
-      status VARCHAR(50) DEFAULT 'pending',
-      approved_by INTEGER,
-      approved_at DATETIME,
-      notes TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE CASCADE,
-      FOREIGN KEY (member_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (approved_by) REFERENCES users(id)
-    );
--- Audit logs table
-   CREATE TABLE IF NOT EXISTS audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER,
-      action VARCHAR(255),
-      entity_type VARCHAR(100),
-      entity_id INTEGER,
-      details TEXT,
-      ip_address VARCHAR(45),
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id)
-    );
-    
-  
--- Indexes for better performance
-CREATE INDEX idx_users_email ON users(email);
+CREATE TABLE loans (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  group_id INT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  member_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  principal_amount DECIMAL(10,2) NOT NULL,
+  balance DECIMAL(10,2) NOT NULL,
+  interest_rate DECIMAL(5,2) NOT NULL DEFAULT 20.00,
+  monthly_interest DECIMAL(10,2) NULL,
+  status NVARCHAR(50) NOT NULL DEFAULT 'pending',
+  application_date DATE NOT NULL DEFAULT (CAST(GETDATE() AS DATE)),
+  approval_date DATE NULL,
+  approved_by_signatory1 INT NULL REFERENCES users(id),
+  approved_by_signatory2 INT NULL REFERENCES users(id),
+  disbursement_date DATE NULL,
+  total_paid DECIMAL(10,2) NOT NULL DEFAULT 0,
+  notes NVARCHAR(MAX) NULL,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
+  updated_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
+);
+GO
+
+CREATE TABLE loan_payments (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  loan_id INT NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+  member_id INT NOT NULL REFERENCES users(id),
+  amount DECIMAL(10,2) NOT NULL,
+  interest_paid DECIMAL(10,2) NULL,
+  principal_paid DECIMAL(10,2) NULL,
+  payment_date DATE NULL,
+  proof_of_payment NVARCHAR(500) NULL,
+  status NVARCHAR(50) NOT NULL DEFAULT 'pending',
+  approved_by INT NULL REFERENCES users(id),
+  approved_at DATETIME2 NULL,
+  notes NVARCHAR(MAX) NULL,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
+);
+GO
+
+CREATE TABLE audit_logs (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  user_id INT NULL REFERENCES users(id),
+  action NVARCHAR(255) NULL,
+  entity_type NVARCHAR(100) NULL,
+  entity_id INT NULL,
+  details NVARCHAR(MAX) NULL,
+  ip_address NVARCHAR(45) NULL,
+  created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
+);
+GO
+
+CREATE UNIQUE INDEX uq_groups_registration ON groups(registration_number) WHERE registration_number IS NOT NULL;
+GO
+CREATE UNIQUE INDEX uq_group_members_number ON group_members(member_number) WHERE member_number IS NOT NULL;
+GO
+CREATE INDEX idx_group_members_user ON group_members(user_id);
+GO
 CREATE INDEX idx_contributions_group_member ON contributions(group_id, member_id);
+GO
 CREATE INDEX idx_loans_group_status ON loans(group_id, status);
+GO
 CREATE INDEX idx_loan_payments_loan ON loan_payments(loan_id);
+GO
+CREATE UNIQUE INDEX uq_contribution_month ON contributions(group_id, member_id, [month], [year]) WHERE status <> 'rejected';
+GO

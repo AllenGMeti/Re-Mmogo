@@ -1,28 +1,37 @@
-// these are the routes that handle all loan related operations
+// Loan routes: /api/groups/:groupId/loans
 const express = require('express');
-const router = express.Router();
-const loanController = require('../controllers/loanController');
-const { authenticateToken, requireSignatory, requireGroupAccess } = require('../middleware/auth');
-const upload = require('../middleware/upload');
 const { body } = require('express-validator');
+const controller = require('../controllers/loanController');
+const { requireGroupAccess, requireMember, requireSignatory } = require('../middleware/auth');
+const upload = require('../middleware/upload');
+const validate = require('../middleware/validate');
+const { asyncHandler } = require('../utils/http');
+
+const router = express.Router({ mergeParams: true });
 
 const createLoanValidation = [
-  body('principal_amount').isFloat({ min: 0 }).withMessage('Principal amount must be positive'),
-  body('notes').optional().trim()
+  body('principal_amount').isFloat({ gt: 0 }).withMessage('Loan amount must be greater than 0'),
+  body('notes').optional({ values: 'falsy' }).trim()
 ];
 
 const paymentValidation = [
-  body('amount').isFloat({ min: 0 }).withMessage('Payment amount must be positive')
+  body('amount').isFloat({ gt: 0 }).withMessage('Payment amount must be greater than 0'),
+  body('payment_date').optional({ values: 'falsy' }).isISO8601().withMessage('Payment date is not valid')
 ];
 
-router.get('/', authenticateToken, loanController.getAllLoans);
-router.post('/:groupId/loans', authenticateToken, createLoanValidation, loanController.applyForLoan);
-router.get('/:groupId/loans', authenticateToken, requireGroupAccess, loanController.getGroupLoans);
-router.get('/:groupId/loans/pending', authenticateToken, requireSignatory, loanController.getPendingLoans);
-router.put('/:groupId/loans/:loanId/approve', authenticateToken, requireSignatory, loanController.approveLoan);
-router.put('/:groupId/loans/:loanId/disburse', authenticateToken, requireSignatory, loanController.disburseLoan);
-router.post('/:groupId/loans/:loanId/payments', authenticateToken, upload.single('proof'), paymentValidation, loanController.makeLoanPayment);
-router.get('/:groupId/loans/:loanId/payments', authenticateToken, requireGroupAccess, loanController.getLoanPayments);
-router.put('/:groupId/loans/payments/:paymentId/approve', authenticateToken, requireSignatory, loanController.approveLoanPayment);
+router.get('/', requireGroupAccess, asyncHandler(controller.getGroupLoans));
+router.post('/', requireMember, createLoanValidation, validate, asyncHandler(controller.applyForLoan));
+
+// Static paths before /:loanId routes
+router.get('/pending', requireSignatory, asyncHandler(controller.getPendingLoans));
+router.get('/payments/pending', requireSignatory, asyncHandler(controller.getPendingPayments));
+router.put('/payments/:paymentId/approve', requireSignatory, asyncHandler(controller.approveLoanPayment));
+router.put('/payments/:paymentId/reject', requireSignatory, asyncHandler(controller.rejectLoanPayment));
+
+router.put('/:loanId/approve', requireSignatory, asyncHandler(controller.approveLoan));
+router.put('/:loanId/reject', requireSignatory, asyncHandler(controller.rejectLoan));
+router.put('/:loanId/disburse', requireSignatory, asyncHandler(controller.disburseLoan));
+router.get('/:loanId/payments', requireGroupAccess, asyncHandler(controller.getLoanPayments));
+router.post('/:loanId/payments', requireMember, upload.single('proof'), paymentValidation, validate, asyncHandler(controller.makeLoanPayment));
 
 module.exports = router;

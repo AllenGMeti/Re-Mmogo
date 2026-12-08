@@ -1,19 +1,13 @@
-import React, { Component } from "react";
+import React from "react";
 
-class FormMessage extends Component {
-  render() {
-    const { error, success } = this.props;
-
-    if (!error && !success) {
-      return null;
-    }
-
-    return (
-      <p role={error ? "alert" : "status"} className={error ? "message error" : "message success"}>
-        {error || success}
-      </p>
-    );
+export default function FormMessage({ error, success }) {
+  if (!error && !success) {
+    return null;
   }
-}
 
-export default FormMessage;
+  return (
+    <p role={error ? "alert" : "status"} className={error ? "message error" : "message success"}>
+      {error || success}
+    </p>
+  );
+}

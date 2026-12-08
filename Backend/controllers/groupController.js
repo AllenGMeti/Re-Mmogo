@@ -1,211 +1,185 @@
-// these are the controller functions that handle all group related operations
-const { validationResult } = require('express-validator');
-const { getDb } = require('../database/database');
+// Group (motshelo) registration and overview
+const { getDb, withTransaction, audit, isUniqueViolation } = require('../database/database');
+const Member = require('../models/Member');
+const { HttpError } = require('../utils/http');
+const { roundMoney } = require('../utils/helpers');
 
 exports.createGroup = async (req, res) => {
-  const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
+  const {
+    name,
+    registration_number,
+    description,
+    monthly_contribution,
+    interest_rate,
+    target_interest,
+    second_signatory_email,
+    second_signatory_name
+  } = req.body;
+
+  if (second_signatory_email && second_signatory_email === req.user.email) {
+    throw new HttpError(400, 'The second signatory must be a different person');
   }
 
-  try {
-    const db = getDb();
-    const { name, registration_number, description, monthly_contribution, interest_rate, target_interest } = req.body;
-    
-    const result = await db.run(
-      `INSERT INTO groups (name, registration_number, description, monthly_contribution, interest_rate, target_interest, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [name, registration_number || null, description || null, monthly_contribution || 1000, interest_rate || 20, target_interest || 5000, req.user.id]
-    );
-    
-    // Add creator as group member
+  let temporaryPassword = null;
+  const groupId = await withTransaction(async (db) => {
+    let result;
+    try {
+      result = await db.run(
+        `INSERT INTO groups (name, registration_number, description, monthly_contribution, interest_rate, target_interest, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          name,
+          registration_number || null,
+          description || null,
+          monthly_contribution ?? 1000,
+          interest_rate ?? 20,
+          target_interest ?? 5000,
+          req.user.id
+        ]
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new HttpError(409, 'A group with this registration number already exists');
+      }
+      throw error;
+    }
+
+    // The creator becomes the first signatory
     await db.run(
-      `INSERT INTO group_members (group_id, user_id, member_number, status)
-       VALUES (?, ?, ?, ?)`,
-      [result.lastID, req.user.id, `MEM${result.lastID}001`, 'active']
+      `INSERT INTO group_members (group_id, user_id, member_number, is_signatory, status)
+       VALUES (?, ?, ?, 1, 'active')`,
+      [result.lastID, req.user.id, `MEM${result.lastID}001`]
     );
-    
-    // Update user's group_id
-    await db.run('UPDATE users SET group_id = ? WHERE id = ?', [result.lastID, req.user.id]);
-    
-    const group = await db.get('SELECT * FROM groups WHERE id = ?', [result.lastID]);
-    
-    res.status(201).json({
-      message: 'Group created successfully',
-      group
-    });
-  } catch (error) {
-    console.error('Create group error:', error);
-    res.status(500).json({ error: 'Error creating group' });
-  }
+    await db.run('UPDATE users SET group_id = COALESCE(group_id, ?) WHERE id = ?', [result.lastID, req.user.id]);
+
+    if (second_signatory_email) {
+      const enrolled = await Member.enroll(result.lastID, {
+        email: second_signatory_email,
+        full_name: second_signatory_name || second_signatory_email.split('@')[0],
+        is_signatory: true
+      });
+      temporaryPassword = enrolled.temporaryPassword;
+    }
+
+    await audit(db, req.user.id, 'group.create', 'group', result.lastID, { name });
+    return result.lastID;
+  });
+
+  const group = await getDb().get('SELECT * FROM groups WHERE id = ?', [groupId]);
+  res.status(201).json({
+    message: 'Group registered successfully',
+    group,
+    second_signatory_temporary_password: temporaryPassword
+  });
 };
 
+// Groups the caller belongs to (admins see every group)
 exports.getUserGroups = async (req, res) => {
-  try {
-    const db = getDb();
-    
-    let groups;
-    if (req.user.role === 'admin') {
-      groups = await db.all('SELECT * FROM groups ORDER BY created_at DESC');
-    } else {
-      groups = await db.all(
-        `SELECT g.* FROM groups g
-         INNER JOIN group_members gm ON g.id = gm.group_id
-         WHERE gm.user_id = ?
-         ORDER BY g.created_at DESC`,
-        [req.user.id]
-      );
-    }
-    
-    res.json(groups);
-  } catch (error) {
-    console.error('Get groups error:', error);
-    res.status(500).json({ error: 'Error fetching groups' });
-  }
+  const db = getDb();
+  const groups =
+    req.user.role === 'admin'
+      ? await db.all(
+          `SELECT g.*, COALESCE(gm.is_signatory, 0) AS is_signatory, gm.member_number
+           FROM groups g
+           LEFT JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ? AND gm.status = 'active'
+           ORDER BY g.created_at DESC`,
+          [req.user.id]
+        )
+      : await db.all(
+          `SELECT g.*, gm.is_signatory, gm.member_number
+           FROM groups g
+           INNER JOIN group_members gm ON g.id = gm.group_id
+           WHERE gm.user_id = ? AND gm.status = 'active'
+           ORDER BY g.created_at DESC`,
+          [req.user.id]
+        );
+
+  res.json(groups.map((g) => ({ ...g, is_signatory: Boolean(g.is_signatory) })));
 };
 
 exports.getGroupById = async (req, res) => {
-  try {
-    const db = getDb();
-    const group = await db.get('SELECT * FROM groups WHERE id = ?', [req.params.groupId]);
-    
-    if (!group) {
-      return res.status(404).json({ error: 'Group not found' });
-    }
-    
-    res.json(group);
-  } catch (error) {
-    console.error('Get group error:', error);
-    res.status(500).json({ error: 'Error fetching group' });
-  }
+  res.json(req.group);
 };
 
 exports.updateGroup = async (req, res) => {
-  const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
+  const allowed = ['name', 'description', 'monthly_contribution', 'interest_rate', 'target_interest'];
+  const updates = [];
+  const values = [];
+
+  for (const field of allowed) {
+    if (req.body[field] !== undefined) {
+      updates.push(`${field} = ?`);
+      values.push(req.body[field]);
+    }
   }
 
-  try {
-    const db = getDb();
-    const { name, description, monthly_contribution, interest_rate, target_interest } = req.body;
-    
-    const updates = [];
-    const values = [];
-    
-    if (name) { updates.push('name = ?'); values.push(name); }
-    if (description !== undefined) { updates.push('description = ?'); values.push(description); }
-    if (monthly_contribution) { updates.push('monthly_contribution = ?'); values.push(monthly_contribution); }
-    if (interest_rate) { updates.push('interest_rate = ?'); values.push(interest_rate); }
-    if (target_interest) { updates.push('target_interest = ?'); values.push(target_interest); }
-    
-    if (updates.length === 0) {
-      return res.status(400).json({ error: 'No fields to update' });
-    }
-    
-    updates.push('updated_at = CURRENT_TIMESTAMP');
-    values.push(req.params.groupId);
-    
-    await db.run(
-      `UPDATE groups SET ${updates.join(', ')} WHERE id = ?`,
-      values
-    );
-    
-    const updatedGroup = await db.get('SELECT * FROM groups WHERE id = ?', [req.params.groupId]);
-    res.json({ message: 'Group updated successfully', group: updatedGroup });
-  } catch (error) {
-    console.error('Update group error:', error);
-    res.status(500).json({ error: 'Error updating group' });
+  if (updates.length === 0) {
+    throw new HttpError(400, 'No fields to update');
   }
+
+  updates.push('updated_at = CURRENT_TIMESTAMP');
+  values.push(req.groupId);
+
+  const db = getDb();
+  await db.run(`UPDATE groups SET ${updates.join(', ')} WHERE id = ?`, values);
+  res.json({
+    message: 'Group updated successfully',
+    group: await db.get('SELECT * FROM groups WHERE id = ?', [req.groupId])
+  });
 };
 
 exports.deleteGroup = async (req, res) => {
-  try {
-    const db = getDb();
-    const group = await db.get('SELECT id FROM groups WHERE id = ?', [req.params.groupId]);
-    
-    if (!group) {
-      return res.status(404).json({ error: 'Group not found' });
-    }
-    
-    await db.run('DELETE FROM groups WHERE id = ?', [req.params.groupId]);
-    res.json({ message: 'Group deleted successfully' });
-  } catch (error) {
-    console.error('Delete group error:', error);
-    res.status(500).json({ error: 'Error deleting group' });
+  if (req.group.created_by !== req.user.id && req.user.role !== 'admin') {
+    throw new HttpError(403, 'Only the group creator or an administrator can delete a group');
   }
-};
-
-exports.getGroupMembers = async (req, res) => {
-  try {
-    const db = getDb();
-    const members = await db.all(
-      `SELECT u.id, u.email, u.full_name, u.is_signatory, gm.member_number, gm.join_date, gm.status,
-              gm.total_contributions, gm.total_interest_earned
-       FROM users u
-       INNER JOIN group_members gm ON u.id = gm.user_id
-       WHERE gm.group_id = ?
-       ORDER BY gm.join_date DESC`,
-      [req.params.groupId]
-    );
-    
-    res.json(members);
-  } catch (error) {
-    console.error('Get members error:', error);
-    res.status(500).json({ error: 'Error fetching members' });
-  }
+  const db = getDb();
+  await db.run('UPDATE users SET group_id = NULL WHERE group_id = ?', [req.groupId]);
+  await db.run('DELETE FROM groups WHERE id = ?', [req.groupId]);
+  res.json({ message: 'Group deleted successfully' });
 };
 
 exports.getGroupSummary = async (req, res) => {
-  try {
-    const db = getDb();
-    const groupId = req.params.groupId;
-    
-    // Get total members
-    const memberCount = await db.get('SELECT COUNT(*) as count FROM group_members WHERE group_id = ? AND status = "active"', [groupId]);
-    
-    // Get total contributions
-    const totalContributions = await db.get(
-      `SELECT SUM(amount) as total FROM contributions WHERE group_id = ? AND status = 'approved'`,
-      [groupId]
-    );
-    
-    // Get active loans
-    const activeLoans = await db.get(
-      `SELECT COUNT(*) as count, SUM(balance) as total_balance FROM loans WHERE group_id = ? AND status = 'active'`,
-      [groupId]
-    );
-    
-    // Get pending approvals
-    const pendingContributions = await db.get(
-      `SELECT COUNT(*) as count FROM contributions WHERE group_id = ? AND status = 'pending'`,
-      [groupId]
-    );
-    
-    const pendingLoans = await db.get(
-      `SELECT COUNT(*) as count FROM loans WHERE group_id = ? AND status = 'pending'`,
-      [groupId]
-    );
-    
-    // Get total interest earned
-    const totalInterest = await db.get(
-      `SELECT SUM(interest_paid) as total FROM loan_payments WHERE status = 'approved'`,
-      []
-    );
-    
-    res.json({
-      total_members: memberCount?.count || 0,
-      total_contributions: totalContributions?.total || 0,
-      active_loans: activeLoans?.count || 0,
-      total_loan_balance: activeLoans?.total_balance || 0,
-      pending_approvals: {
-        contributions: pendingContributions?.count || 0,
-        loans: pendingLoans?.count || 0
-      },
-      total_interest_earned: totalInterest?.total || 0
-    });
-  } catch (error) {
-    console.error('Get summary error:', error);
-    res.status(500).json({ error: 'Error fetching group summary' });
-  }
+  const db = getDb();
+  const groupId = req.groupId;
+
+  const [members, signatories, contributions, activeLoans, pendingContributions, pendingLoans, pendingPayments, interest, disbursed, repaid] =
+    await Promise.all([
+      db.get(`SELECT COUNT(*) AS count FROM group_members WHERE group_id = ? AND status = 'active'`, [groupId]),
+      db.get(`SELECT COUNT(*) AS count FROM group_members WHERE group_id = ? AND status = 'active' AND is_signatory = 1`, [groupId]),
+      db.get(`SELECT COALESCE(SUM(amount), 0) AS total FROM contributions WHERE group_id = ? AND status = 'approved'`, [groupId]),
+      db.get(`SELECT COUNT(*) AS count, COALESCE(SUM(balance), 0) AS total_balance FROM loans WHERE group_id = ? AND status = 'active'`, [groupId]),
+      db.get(`SELECT COUNT(*) AS count FROM contributions WHERE group_id = ? AND status = 'pending'`, [groupId]),
+      db.get(`SELECT COUNT(*) AS count FROM loans WHERE group_id = ? AND status IN ('pending', 'approved')`, [groupId]),
+      db.get(
+        `SELECT COUNT(*) AS count FROM loan_payments lp JOIN loans l ON l.id = lp.loan_id
+         WHERE l.group_id = ? AND lp.status = 'pending'`,
+        [groupId]
+      ),
+      db.get(
+        `SELECT COALESCE(SUM(lp.interest_paid), 0) AS total FROM loan_payments lp JOIN loans l ON l.id = lp.loan_id
+         WHERE l.group_id = ? AND lp.status = 'approved'`,
+        [groupId]
+      ),
+      db.get(`SELECT COALESCE(SUM(principal_amount), 0) AS total FROM loans WHERE group_id = ? AND status IN ('active', 'completed')`, [groupId]),
+      db.get(
+        `SELECT COALESCE(SUM(lp.amount), 0) AS total FROM loan_payments lp JOIN loans l ON l.id = lp.loan_id
+         WHERE l.group_id = ? AND lp.status = 'approved'`,
+        [groupId]
+      )
+    ]);
+
+  res.json({
+    total_members: members.count,
+    signatory_count: signatories.count,
+    total_contributions: roundMoney(contributions.total),
+    active_loans: activeLoans.count,
+    total_loan_balance: roundMoney(activeLoans.total_balance),
+    pending_approvals: {
+      contributions: pendingContributions.count,
+      loans: pendingLoans.count,
+      loan_payments: pendingPayments.count
+    },
+    total_interest_earned: roundMoney(interest.total),
+    available_funds: roundMoney(contributions.total + repaid.total - disbursed.total)
+  });
 };

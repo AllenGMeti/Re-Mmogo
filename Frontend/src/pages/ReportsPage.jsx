@@ -1,106 +1,110 @@
-import React, { Component } from "react";
+import React, { useState } from "react";
 import FormMessage from "../components/common/FormMessage";
-import groupService from "../services/groupService";
+import NeedsGroup from "../components/common/NeedsGroup";
 import reportService from "../services/reportService";
+import { formatMoney } from "../utils/format";
 
-class ReportsPage extends Component {
-  state = {
-    groups: [],
-    selectedGroupId: "",
-    report: null,
-    loading: true,
-    error: ""
-  };
+function Reports({ group }) {
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  async componentDidMount() {
-    try {
-      const groups = await groupService.getGroups();
-      this.setState({
-        groups: groups || [],
-        selectedGroupId: groups?.[0]?.id || "",
-        loading: false
-      });
-    } catch (error) {
-      this.setState({ loading: false, error: "Groups could not be loaded for reporting." });
-    }
-  }
-
-  handleChange = (event) => {
-    this.setState({ selectedGroupId: event.target.value });
-  };
-
-  handleSubmit = async (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
-
-    if (!this.state.selectedGroupId) {
-      this.setState({ error: "Select a group to generate a report." });
-      return;
-    }
-
+    setLoading(true);
     try {
-      const report = await reportService.getYearEndReport(this.state.selectedGroupId);
-      this.setState({ report, error: "" });
-    } catch (error) {
-      this.setState({
-        error: error.message || "Year-end reporting will work once the backend endpoint is ready.",
-        report: null
-      });
+      setReport(await reportService.getYearEndReport(group.id, year));
+      setError("");
+    } catch (err) {
+      setError(err.message || "Unable to generate the report.");
+      setReport(null);
+    } finally {
+      setLoading(false);
     }
   };
 
-  renderReport() {
-    const { report } = this.state;
+  return (
+    <section>
+      <h2>Reports</h2>
+      <p>Year-end view of what each member gets and who brought in the most interest.</p>
 
-    if (!report) {
-      return (
-        <p>
-          Generate a year-end report to see totals, interest summaries, and who
-          earned the most or least interest.
-        </p>
-      );
-    }
+      <form onSubmit={handleSubmit} className="inline-form">
+        <div>
+          <label htmlFor="year">Year</label>
+          <input id="year" type="number" min="2020" value={year} onChange={(event) => setYear(event.target.value)} />
+        </div>
+        <button type="submit" disabled={loading}>{loading ? "Generating..." : "Generate Report"}</button>
+      </form>
 
-    return (
-      <div className="report-block">
-        <p>Total Savings: {report.totalSavings}</p>
-        <p>Total Loans: {report.totalLoans}</p>
-        <p>Highest Interest Member: {report.highestInterestMember}</p>
-        <p>Lowest Interest Member: {report.lowestInterestMember}</p>
-        <p>Projected Payouts: {report.projectedPayouts}</p>
-      </div>
-    );
-  }
+      <FormMessage error={error} />
 
-  render() {
-    const { groups, selectedGroupId, loading, error } = this.state;
+      {!report ? (
+        <p>Choose a year and generate a report for {group.name}.</p>
+      ) : (
+        <div className="report-block">
+          <h3>{report.group_name} - {report.year}</h3>
+          <p>Total savings: {formatMoney(report.total_contributions)}</p>
+          <p>Total interest earned: {formatMoney(report.total_interest_earned)}</p>
+          <p>Interest share per member: {formatMoney(report.interest_share_per_member)}</p>
+          <p>
+            Most interest brought in:{" "}
+            {report.most_interest ? `${report.most_interest.full_name} (${formatMoney(report.most_interest.interest_paid)})` : "-"}
+          </p>
+          <p>
+            Least interest brought in:{" "}
+            {report.least_interest ? `${report.least_interest.full_name} (${formatMoney(report.least_interest.interest_paid)})` : "-"}
+          </p>
+          <p>
+            Members who reached the {formatMoney(report.target_interest)} interest target: {report.members_meeting_target} of{" "}
+            {report.total_members}
+          </p>
 
-    return (
-      <section>
-        <h2>Reports</h2>
-        <p>Generate year-end views for member returns and interest performance.</p>
-
-        {loading ? (
-          <p>Loading report options...</p>
-        ) : (
-          <form onSubmit={this.handleSubmit}>
-            <label htmlFor="selectedGroupId">Group</label>
-            <select id="selectedGroupId" value={selectedGroupId} onChange={this.handleChange}>
-              <option value="">Select a group</option>
-              {groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.name}
-                </option>
-              ))}
-            </select>
-            <button type="submit">Generate Report</button>
-          </form>
-        )}
-
-        <FormMessage error={error} />
-        {this.renderReport()}
-      </section>
-    );
-  }
+          <div className="table-wrap">
+            <table>
+              <caption className="visually-hidden">Year-end payout per member</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Member</th>
+                  <th scope="col">Contributions</th>
+                  <th scope="col">Interest Brought In</th>
+                  <th scope="col">Target Met</th>
+                  <th scope="col">Interest Share</th>
+                  <th scope="col">Payout</th>
+                  <th scope="col">Loans Owed</th>
+                  <th scope="col">Net Payout</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.members.map((m) => (
+                  <tr key={m.id}>
+                    <td>{m.full_name}</td>
+                    <td>{formatMoney(m.total_contributions)}</td>
+                    <td>{formatMoney(m.interest_paid)}</td>
+                    <td>
+                      <span className={`badge ${m.meets_target ? "badge-green" : "badge-gold"}`}>
+                        {m.meets_target ? "Yes" : "No"}
+                      </span>
+                    </td>
+                    <td>{formatMoney(m.interest_share)}</td>
+                    <td>{formatMoney(m.payout)}</td>
+                    <td>{formatMoney(m.outstanding_loans)}</td>
+                    <td><strong>{formatMoney(m.net_payout)}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="help-text">
+            Payout = member's contributions + equal share of all interest earned. Net payout subtracts any loan
+            balance the member still owes.
+          </p>
+        </div>
+      )}
+    </section>
+  );
 }
 
-export default ReportsPage;
+export default function ReportsPage() {
+  return <NeedsGroup title="Reports">{(group) => <Reports group={group} />}</NeedsGroup>;
+}

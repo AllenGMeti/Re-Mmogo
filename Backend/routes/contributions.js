@@ -1,24 +1,29 @@
-// these are the routes that handle all contributuion related operations
+// Contribution routes: /api/groups/:groupId/contributions
 const express = require('express');
-const router = express.Router();
-const contributionController = require('../controllers/contributionController');
-const { authenticateToken, requireSignatory, requireGroupAccess } = require('../middleware/auth');
-const upload = require('../middleware/upload');
 const { body } = require('express-validator');
+const controller = require('../controllers/contributionController');
+const { requireGroupAccess, requireMember, requireSignatory } = require('../middleware/auth');
+const upload = require('../middleware/upload');
+const validate = require('../middleware/validate');
+const { asyncHandler } = require('../utils/http');
 
-const createContributionValidation = [
-  body('amount').isFloat({ min: 0 }).withMessage('Amount must be positive'),
-  body('month').optional().isInt({ min: 1, max: 12 }),
-  body('year').optional().isInt({ min: 2020, max: 2030 }),
-  body('payment_date').optional().isDate()
+const router = express.Router({ mergeParams: true });
+
+const createValidation = [
+  body('amount').isFloat({ gt: 0 }).withMessage('Amount must be greater than 0'),
+  body('month').optional({ values: 'falsy' }).isInt({ min: 1, max: 12 }).withMessage('Month must be between 1 and 12'),
+  body('year').optional({ values: 'falsy' }).isInt({ min: 2020, max: 2100 }).withMessage('Year is not valid'),
+  body('payment_date').optional({ values: 'falsy' }).isISO8601().withMessage('Payment date is not valid')
 ];
 
-router.get('/', authenticateToken, contributionController.getAllContributions);
-router.post('/:groupId/contributions', authenticateToken, upload.single('proof'), createContributionValidation, contributionController.createContribution);
-router.get('/:groupId/contributions', authenticateToken, requireGroupAccess, contributionController.getGroupContributions);
-router.get('/:groupId/contributions/pending', authenticateToken, requireSignatory, contributionController.getPendingContributions);
-router.put('/:groupId/contributions/:contributionId/approve', authenticateToken, requireSignatory, contributionController.approveContribution);
-router.put('/:groupId/contributions/:contributionId/reject', authenticateToken, requireSignatory, contributionController.rejectContribution);
-router.get('/:groupId/contributions/summary', authenticateToken, requireGroupAccess, contributionController.getContributionSummary);
+router.get('/', requireGroupAccess, asyncHandler(controller.getGroupContributions));
+// Static paths first so they are not read as :contributionId
+router.get('/pending', requireSignatory, asyncHandler(controller.getPendingContributions));
+router.get('/summary', requireGroupAccess, asyncHandler(controller.getContributionSummary));
+router.get('/balances', requireGroupAccess, asyncHandler(controller.getBalances));
+
+router.post('/', requireMember, upload.single('proof'), createValidation, validate, asyncHandler(controller.createContribution));
+router.put('/:contributionId/approve', requireSignatory, asyncHandler(controller.approveContribution));
+router.put('/:contributionId/reject', requireSignatory, asyncHandler(controller.rejectContribution));
 
 module.exports = router;

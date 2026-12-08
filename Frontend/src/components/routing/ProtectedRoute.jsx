@@ -1,13 +1,8 @@
-import React, { Component } from "react";
+import React from "react";
 import { Navigate } from "react-router-dom";
-import { AuthContext } from "../../context/AuthContext";
+import { useAuth } from "../../context/AuthContext";
 
-class ProtectedRoute extends Component {
-  static contextType = AuthContext;
-
-  render() {
-    return this.context.isAuthenticated ? this.props.children : <Navigate to="/login" replace />;
-  }
+export default function ProtectedRoute({ children }) {
+  const { isAuthenticated } = useAuth();
+  return isAuthenticated ? children : <Navigate to="/login" replace />;
 }
-
-export default ProtectedRoute;

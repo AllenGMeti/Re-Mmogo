@@ -1,33 +1,41 @@
 import { API_BASE_URL } from "../config/api";
 
+export const TOKEN_KEY = "re-mmogo-token";
+export const USER_KEY = "re-mmogo-user";
+
 class ApiClient {
   getToken() {
-    return localStorage.getItem("re-mmogo-token");
+    return localStorage.getItem(TOKEN_KEY);
   }
 
   async request(path, options = {}) {
-    const headers = {
-      "Content-Type": "application/json",
-      ...(options.headers || {})
-    };
-    const token = this.getToken();
+    const headers = { ...(options.headers || {}) };
+    // Let the browser set the multipart boundary for FormData bodies
+    if (!(options.body instanceof FormData)) {
+      headers["Content-Type"] = "application/json";
+    }
 
+    const token = this.getToken();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers
-    });
+    let response;
+    try {
+      response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
+    } catch (error) {
+      throw new Error("Cannot reach the server. Check your connection and try again.");
+    }
 
-    const contentType = response.headers.get("content-type") || "";
-    const payload = contentType.includes("application/json")
-      ? await response.json()
-      : null;
+    const isJson = (response.headers.get("content-type") || "").includes("application/json");
+    const payload = isJson ? await response.json() : null;
 
     if (!response.ok) {
-      throw new Error(payload?.message || "Request failed.");
+      // An expired or invalid token on a protected call signs the user out
+      if (response.status === 401 && token && !path.startsWith("/auth/login")) {
+        window.dispatchEvent(new Event("re-mmogo:unauthorized"));
+      }
+      throw new Error(payload?.error || payload?.message || `Request failed (${response.status}).`);
     }
 
     return payload;
@@ -40,15 +48,12 @@ class ApiClient {
   post(path, body) {
     return this.request(path, {
       method: "POST",
-      body: JSON.stringify(body)
+      body: body instanceof FormData ? body : JSON.stringify(body || {})
     });
   }
 
   put(path, body) {
-    return this.request(path, {
-      method: "PUT",
-      body: JSON.stringify(body)
-    });
+    return this.request(path, { method: "PUT", body: JSON.stringify(body || {}) });
   }
 
   delete(path) {

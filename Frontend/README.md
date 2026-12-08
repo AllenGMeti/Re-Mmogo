@@ -1,27 +1,13 @@
 # Re-Mmogo Frontend
 
-Simple React frontend scaffold for the INFS 202 full-stack group project.
-
-## What is included
-
-- React with Vite
-- React Router navigation
-- Class-based pages and shared components
-- Auth context with token storage
-- API service layer prepared for an Express backend
-- Forms with client-side validation
-
-## Run locally
+React + Vite single-page app for Re-Mmogo. See the [root README](../README.md) for the project overview, rules and API.
 
 ```bash
 npm install
-npm run dev
+npm run dev      # http://localhost:5173 (proxies /api and /uploads to http://localhost:5000)
+npm run build    # production build in dist/
 ```
 
-## Backend expectation
+Set `VITE_API_BASE_URL` (see `.env.example`) when the API is on another origin, e.g. in Vercel project settings.
 
-Set `VITE_API_BASE_URL` to your backend API root, for example:
-
-```bash
-VITE_API_BASE_URL=http://localhost:5000/api
-```
+Structure: `pages/` (routes), `components/` (layout, routing, shared UI), `context/` (auth + current group), `hooks/` (`useForm`), `services/` (API calls), `utils/` (validators, formatting).

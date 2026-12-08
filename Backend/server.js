@@ -1,31 +1,44 @@
+require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
-require('dotenv').config();
+const helmet = require('helmet');
+const morgan = require('morgan');
+const rateLimit = require('express-rate-limit');
+const multer = require('multer');
 
-const { initializeDatabase } = require('./database/database');
+const { initializeDatabase, isUniqueViolation } = require('./database/database');
+const { uploadDir } = require('./middleware/upload');
+const { getSecret } = require('./config/jwt');
+
+getSecret(); // fails fast in production if JWT_SECRET is missing
 
 const app = express();
+app.set('trust proxy', 1); // behind Render's proxy
 
-// Basic middleware
 const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
 
-app.use(cors({
-  origin: allowedOrigins,
-  credentials: true
-}));
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow same-origin / curl (no Origin header) and the configured frontends
+      if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+      callback(new Error(`Origin ${origin} is not allowed by CORS`));
+    },
+    credentials: true
+  })
+);
+if (process.env.NODE_ENV !== 'test') app.use(morgan('dev'));
 app.use(express.json());
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', express.static(uploadDir));
 
-// Health check endpoint
-app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'OK', timestamp: new Date().toISOString() });
-});
+app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, max: 100, standardHeaders: true, legacyHeaders: false }));
 
-// Root endpoint
+app.get('/health', (req, res) => res.json({ status: 'OK', timestamp: new Date().toISOString() }));
+
 app.get('/', (req, res) => {
   res.json({
     message: 'Re-Mmogo API is running',
@@ -34,120 +47,51 @@ app.get('/', (req, res) => {
       health: '/health',
       auth: '/api/auth',
       groups: '/api/groups',
-      members: '/api/members',
-      contributions: '/api/contributions',
-      loans: '/api/loans',
-      reports: '/api/reports',
-      uploads: '/api/uploads'
+      members: '/api/groups/:groupId/members',
+      contributions: '/api/groups/:groupId/contributions',
+      loans: '/api/groups/:groupId/loans',
+      reports: '/api/groups/:groupId/reports'
     }
   });
 });
 
-// Simple test route to verify API works
-app.get('/api/test', (req, res) => {
-  res.json({ message: 'API is working!' });
-});
+app.use('/api/auth', require('./routes/auth'));
+app.use('/api/groups', require('./routes/groups'));
 
-// Routes - wrapped in try-catch to prevent crashes
-try {
-  app.use('/api/auth', require('./routes/auth'));
-  console.log('Auth routes loaded');
-} catch (err) {
-  console.error('Failed to load auth routes:', err.message);
-}
-
-try {
-  app.use('/api/groups', require('./routes/groups'));
-  console.log('Group routes loaded');
-} catch (err) {
-  console.error('Failed to load group routes:', err.message);
-}
-
-try {
-  app.use('/api/members', require('./routes/members'));
-  console.log('Member routes loaded');
-} catch (err) {
-  console.error('Failed to load member routes:', err.message);
-}
-
-try {
-  app.use('/api/contributions', require('./routes/contributions'));
-  console.log('Contribution routes loaded');
-} catch (err) {
-  console.error('Failed to load contribution routes:', err.message);
-}
-
-try {
-  app.use('/api/loans', require('./routes/loans'));
-  console.log('Loan routes loaded');
-} catch (err) {
-  console.error('Failed to load loan routes:', err.message);
-}
-
-try {
-  app.use('/api/reports', require('./routes/reports'));
-  console.log('Report routes loaded');
-} catch (err) {
-  console.error('Failed to load report routes:', err.message);
-}
-
-try {
-  app.use('/api/uploads', require('./routes/uploads'));
-  console.log('Upload routes loaded');
-} catch (err) {
-  console.error('Failed to load upload routes:', err.message);
-}
-
-// 404 handler for unmatched routes
 app.use((req, res) => {
-  res.status(404).json({ error: `Route ${req.method} ${req.url} not found` });
+  res.status(404).json({ error: `Route ${req.method} ${req.originalUrl} not found` });
 });
 
 // Global error handler
+// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
+  if (err.status) return res.status(err.status).json({ error: err.message });
+  if (err instanceof multer.MulterError || /Invalid file type/.test(err.message)) {
+    return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'File is too large (max 5MB)' : err.message });
+  }
+  if (/not allowed by CORS/.test(err.message)) return res.status(403).json({ error: err.message });
+  if (isUniqueViolation(err)) {
+    return res.status(409).json({ error: 'That record already exists or conflicts with existing data' });
+  }
   console.error('Server error:', err);
-  res.status(500).json({ error: err.message || 'Internal server error' });
+  res.status(500).json({ error: 'Internal server error' });
 });
 
-// Start server
 const PORT = process.env.PORT || 5000;
 
-// Initialize database and start listening
-initializeDatabase()
-  .then(() => {
-    console.log('Database initialized successfully');
-
-    // Start the server
-    const server = app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
-      console.log(`Health check: http://localhost:${PORT}/health`);
-      console.log(`Test API: http://localhost:${PORT}/api/test`);
-      console.log('Ready to accept requests');
-    });
-
-    // Handle server errors
-    server.on('error', (error) => {
-      if (error.code === 'EADDRINUSE') {
-        console.error(`Port ${PORT} is already in use. Please close other applications using this port.`);
-      } else {
-        console.error('Server error:', error);
-      }
+if (require.main === module) {
+  initializeDatabase()
+    .then(() => {
+      const server = app.listen(PORT, () => console.log(`Re-Mmogo API listening on port ${PORT}`));
+      server.on('error', (error) => {
+        console.error(error.code === 'EADDRINUSE' ? `Port ${PORT} is already in use` : error);
+        process.exit(1);
+      });
+    })
+    .catch((error) => {
+      console.error('Failed to initialize database:', error);
       process.exit(1);
     });
-  })
-  .catch((error) => {
-    console.error('Failed to initialize database:', error);
-    console.error('Please check your database configuration');
-    process.exit(1);
-  });
+}
 
-// Handle process termination
-process.on('SIGINT', () => {
-  console.log('Shutting down server...');
-  process.exit(0);
-});
-
-process.on('SIGTERM', () => {
-  console.log('Shutting down server...');
-  process.exit(0);
-});
+module.exports = app;

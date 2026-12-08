@@ -1,23 +1,19 @@
-import apiClient from "./ApiClient";
+import apiClient, { TOKEN_KEY, USER_KEY } from "./ApiClient";
 
 class AuthService {
   saveSession(session) {
-    localStorage.setItem("re-mmogo-token", session.token);
-    localStorage.setItem("re-mmogo-user", JSON.stringify(session.user));
+    localStorage.setItem(TOKEN_KEY, session.token);
+    localStorage.setItem(USER_KEY, JSON.stringify(session.user));
   }
 
   getStoredSession() {
-    const token = localStorage.getItem("re-mmogo-token");
-    const user = localStorage.getItem("re-mmogo-user");
-
-    if (!token || !user) {
+    try {
+      const token = localStorage.getItem(TOKEN_KEY);
+      const user = localStorage.getItem(USER_KEY);
+      return token && user ? { token, user: JSON.parse(user) } : null;
+    } catch {
       return null;
     }
-
-    return {
-      token,
-      user: JSON.parse(user)
-    };
   }
 
   async login(credentials) {
@@ -32,9 +28,13 @@ class AuthService {
     return session;
   }
 
+  changePassword(payload) {
+    return apiClient.put("/auth/password", payload);
+  }
+
   logout() {
-    localStorage.removeItem("re-mmogo-token");
-    localStorage.removeItem("re-mmogo-user");
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
   }
 }
 

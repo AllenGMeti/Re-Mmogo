@@ -1,72 +1,55 @@
-import React, { Component, createContext } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import authService from "../services/authService";
 
-const AuthContext = createContext({
-  isAuthenticated: false,
-  user: null,
-  token: null,
-  login: async () => { },
-  register: async () => { },
-  logout: () => { }
-});
+const AuthContext = createContext(null);
 
-class AuthProvider extends Component {
-  constructor(props) {
-    super(props);
-    const storedSession = authService.getStoredSession();
-    this.state = {
-      isAuthenticated: Boolean(storedSession?.token),
-      user: storedSession?.user || null,
-      token: storedSession?.token || null
-    };
-  }
+export function AuthProvider({ children }) {
+  const [session, setSession] = useState(() => authService.getStoredSession());
 
-  login = async (credentials) => {
-    const session = await authService.login(credentials);
-    this.setState({
-      isAuthenticated: true,
-      user: session.user,
-      token: session.token
-    });
-    return session;
-  };
+  const login = useCallback(async (credentials) => {
+    const next = await authService.login(credentials);
+    setSession(next);
+    return next;
+  }, []);
 
-  register = async (payload) => {
-    const session = await authService.register({
+  const register = useCallback(async (payload) => {
+    const next = await authService.register({
       full_name: payload.fullName,
       email: payload.email,
-      password: payload.password,
-      role: payload.role
+      password: payload.password
     });
-    this.setState({
-      isAuthenticated: true,
-      user: session.user,
-      token: session.token
-    });
-    return session;
-  };
+    setSession(next);
+    return next;
+  }, []);
 
-  logout = () => {
+  const logout = useCallback(() => {
     authService.logout();
-    this.setState({
-      isAuthenticated: false,
-      user: null,
-      token: null
-    });
-  };
+    setSession(null);
+  }, []);
 
-  render() {
-    const value = {
-      ...this.state,
-      login: this.login,
-      register: this.register,
-      logout: this.logout
-    };
+  // ApiClient fires this when the server rejects the token (e.g. it expired)
+  useEffect(() => {
+    window.addEventListener("re-mmogo:unauthorized", logout);
+    return () => window.removeEventListener("re-mmogo:unauthorized", logout);
+  }, [logout]);
 
-    return (
-      <AuthContext.Provider value={value}>{this.props.children}</AuthContext.Provider>
-    );
-  }
+  const value = useMemo(
+    () => ({
+      isAuthenticated: Boolean(session?.token),
+      user: session?.user || null,
+      token: session?.token || null,
+      login,
+      register,
+      logout
+    }),
+    [session, login, register, logout]
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-export { AuthContext, AuthProvider };
+export function useAuth() {
+  const context = useContext(AuthContext);
+  if (!context) throw new Error("useAuth must be used inside AuthProvider");
+  return context;
+}

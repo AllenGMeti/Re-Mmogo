@@ -1,203 +1,270 @@
-import React, { Component } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import FormMessage from "../components/common/FormMessage";
+import NeedsGroup from "../components/common/NeedsGroup";
+import { useAuth } from "../context/AuthContext";
+import { useGroup } from "../context/GroupContext";
+import { fileUrl } from "../config/api";
+import useForm from "../hooks/useForm";
 import contributionService from "../services/contributionService";
-import memberService from "../services/memberService";
-import { hasErrors, validateMinNumber, validateRequired } from "../utils/validators";
+import { MONTHS, formatDate, formatMoney, statusClass } from "../utils/format";
+import { hasErrors, validateMinNumber, validateProofFile, validateRequired } from "../utils/validators";
 
-class ContributionPage extends Component {
-  state = {
-    members: [],
-    contributions: [],
-    balances: [],
-    form: {
-      memberId: "",
-      amount: "1000",
-      paymentMonth: "",
-      paymentDate: "",
-      proofOfPaymentUrl: ""
-    },
-    errors: {},
-    loading: true,
-    formError: "",
-    success: ""
+function Contributions({ group, isSignatory }) {
+  const { user } = useAuth();
+  const now = new Date();
+  const initial = {
+    amount: String(group.monthly_contribution || 1000),
+    month: String(now.getMonth() + 1),
+    year: String(now.getFullYear()),
+    paymentDate: now.toISOString().split("T")[0],
+    notes: ""
   };
+  const { form, handleChange, reset } = useForm(initial);
+  const [proof, setProof] = useState(null);
+  const [fileKey, setFileKey] = useState(0);
+  const [contributions, setContributions] = useState([]);
+  const [balances, setBalances] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState({});
+  const [formError, setFormError] = useState("");
+  const [success, setSuccess] = useState("");
 
-  async componentDidMount() {
-    await Promise.all([this.loadMembers(), this.loadContributionData()]);
-  }
-
-  loadMembers = async () => {
+  const load = useCallback(async () => {
     try {
-      const members = await memberService.getMembers();
-      this.setState((current) => ({
-        members: members || [],
-        form: {
-          ...current.form,
-          memberId: current.form.memberId || members?.[0]?.id || ""
-        }
-      }));
-    } catch (error) {
-      this.setState({ formError: "Members could not be loaded." });
-    }
-  };
-
-  loadContributionData = async () => {
-    try {
-      const [contributions, balances] = await Promise.all([
-        contributionService.getContributions(),
-        contributionService.getBalances()
+      const [list, bal] = await Promise.all([
+        contributionService.getContributions(group.id),
+        contributionService.getBalances(group.id, new Date().getFullYear())
       ]);
-      this.setState({
-        contributions: contributions || [],
-        balances: balances || [],
-        loading: false
-      });
+      setContributions(list || []);
+      setBalances(bal || []);
     } catch (error) {
-      this.setState({ loading: false, formError: "Contribution data is waiting for backend connection." });
+      setFormError(error.message || "Unable to load contributions.");
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [group.id]);
 
-  handleChange = (event) => {
-    const { name, value } = event.target;
-    this.setState((current) => ({
-      form: {
-        ...current.form,
-        [name]: value
-      }
-    }));
-  };
+  useEffect(() => {
+    setLoading(true);
+    load();
+  }, [load]);
 
-  handleSubmit = async (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
-    const errors = validateRequired(["memberId", "amount", "paymentMonth", "paymentDate"], this.state.form);
-    const amountError = validateMinNumber(this.state.form.amount, 1);
+    const found = validateRequired(["month", "year", "paymentDate"], form);
+    const amountError = validateMinNumber(form.amount, 1);
+    if (amountError || Number(form.amount) <= 0) found.amount = amountError || "Amount must be greater than 0.";
+    const proofError = validateProofFile(proof);
+    if (proofError) found.proof = proofError;
 
-    if (amountError) {
-      errors.amount = amountError;
-    }
-
-    if (hasErrors(errors)) {
-      this.setState({ errors, formError: "", success: "" });
+    if (hasErrors(found)) {
+      setErrors(found);
+      setFormError("");
+      setSuccess("");
       return;
     }
 
+    const body = new FormData();
+    body.append("amount", form.amount);
+    body.append("month", form.month);
+    body.append("year", form.year);
+    body.append("payment_date", form.paymentDate);
+    if (form.notes) body.append("notes", form.notes);
+    if (proof) body.append("proof", proof);
+
     try {
-      await contributionService.createContribution(this.state.form);
-      this.setState({
-        form: {
-          ...this.state.form,
-          amount: "1000",
-          paymentMonth: "",
-          paymentDate: "",
-          proofOfPaymentUrl: ""
-        },
-        errors: {},
-        formError: "",
-        success: "Contribution submitted. It can be marked approved by signatories on the backend."
-      });
-      this.loadContributionData();
+      await contributionService.createContribution(group.id, body);
+      reset(initial);
+      setProof(null);
+      setFileKey((k) => k + 1);
+      setErrors({});
+      setFormError("");
+      setSuccess("Contribution submitted. A signatory must approve it before it counts.");
+      load();
     } catch (error) {
-      this.setState({ formError: error.message || "Unable to record contribution.", success: "" });
+      setFormError(error.message || "Unable to record contribution.");
+      setSuccess("");
     }
   };
 
-  render() {
-    const { members, contributions, balances, form, errors, loading, formError, success } = this.state;
+  const decide = async (id, action) => {
+    let reason;
+    if (action === "reject") {
+      reason = window.prompt("Reason for rejecting this contribution?");
+      if (reason === null) return;
+    }
+    try {
+      if (action === "approve") await contributionService.approve(group.id, id);
+      else await contributionService.reject(group.id, id, reason);
+      setFormError("");
+      setSuccess(action === "approve" ? "Contribution approved." : "Contribution rejected.");
+      load();
+    } catch (error) {
+      setFormError(error.message || "Action failed.");
+      setSuccess("");
+    }
+  };
 
-    return (
-      <section>
-        <h2>Contributions</h2>
-        <p>Record monthly contributions and track approved balances per member.</p>
+  return (
+    <section>
+      <h2>Contributions</h2>
+      <p>
+        Declare your monthly contribution of {formatMoney(group.monthly_contribution)} once you have paid. A
+        signatory confirms it before it is added to your balance.
+      </p>
 
-        <div className="two-column">
-          <div>
-            <h3>Record Contribution</h3>
-            <form onSubmit={this.handleSubmit} noValidate>
-              <label htmlFor="memberId">Member</label>
-              <select id="memberId" name="memberId" value={form.memberId} onChange={this.handleChange}>
-                <option value="">Select a member</option>
-                {members.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.fullName}
-                  </option>
-                ))}
-              </select>
-              {errors.memberId && <small>{errors.memberId}</small>}
+      <div className="two-column">
+        <div>
+          <h3>Record My Contribution</h3>
+          <form onSubmit={handleSubmit} noValidate>
+            <label htmlFor="amount">Amount (P)</label>
+            <input
+              id="amount"
+              name="amount"
+              type="number"
+              min="1"
+              step="0.01"
+              value={form.amount}
+              onChange={handleChange}
+              aria-invalid={Boolean(errors.amount)}
+            />
+            {errors.amount && <small>{errors.amount}</small>}
 
-              <label htmlFor="amount">Amount</label>
-              <input id="amount" name="amount" type="number" value={form.amount} onChange={this.handleChange} />
-              {errors.amount && <small>{errors.amount}</small>}
+            <label htmlFor="month">Month</label>
+            <select id="month" name="month" value={form.month} onChange={handleChange}>
+              {MONTHS.map((name, index) => (
+                <option key={name} value={index + 1}>{name}</option>
+              ))}
+            </select>
 
-              <label htmlFor="paymentMonth">Payment Month</label>
-              <input id="paymentMonth" name="paymentMonth" type="month" value={form.paymentMonth} onChange={this.handleChange} />
-              {errors.paymentMonth && <small>{errors.paymentMonth}</small>}
+            <label htmlFor="year">Year</label>
+            <input id="year" name="year" type="number" min="2020" value={form.year} onChange={handleChange} />
+            {errors.year && <small>{errors.year}</small>}
 
-              <label htmlFor="paymentDate">Payment Date</label>
-              <input id="paymentDate" name="paymentDate" type="date" value={form.paymentDate} onChange={this.handleChange} />
-              {errors.paymentDate && <small>{errors.paymentDate}</small>}
+            <label htmlFor="paymentDate">Payment Date</label>
+            <input
+              id="paymentDate"
+              name="paymentDate"
+              type="date"
+              value={form.paymentDate}
+              onChange={handleChange}
+              aria-invalid={Boolean(errors.paymentDate)}
+            />
+            {errors.paymentDate && <small>{errors.paymentDate}</small>}
 
-              <label htmlFor="proofOfPaymentUrl">Proof of Payment URL</label>
-              <input
-                id="proofOfPaymentUrl"
-                name="proofOfPaymentUrl"
-                value={form.proofOfPaymentUrl}
-                onChange={this.handleChange}
-              />
+            <label htmlFor="proof">Proof of Payment (JPEG, PNG or PDF, max 5MB)</label>
+            <input
+              key={fileKey}
+              id="proof"
+              name="proof"
+              type="file"
+              accept="image/jpeg,image/png,application/pdf"
+              onChange={(event) => setProof(event.target.files[0] || null)}
+              aria-invalid={Boolean(errors.proof)}
+            />
+            {errors.proof && <small>{errors.proof}</small>}
 
-              <button type="submit">Submit Contribution</button>
-            </form>
+            <label htmlFor="notes">Notes (optional)</label>
+            <textarea id="notes" name="notes" value={form.notes} onChange={handleChange} />
 
-            <FormMessage error={formError} success={success} />
-          </div>
+            <button type="submit">Submit Contribution</button>
+          </form>
 
-          <div>
-            <h3>Balances</h3>
-            {loading ? (
-              <p>Loading balances...</p>
-            ) : (
+          <FormMessage error={formError} success={success} />
+        </div>
+
+        <div>
+          <h3>Balances for {new Date().getFullYear()}</h3>
+          {loading ? (
+            <p>Loading balances...</p>
+          ) : (
+            <div className="table-wrap">
               <table>
+                <caption className="visually-hidden">Contribution balances per member</caption>
                 <thead>
                   <tr>
-                    <th>Member</th>
-                    <th>Total Paid</th>
-                    <th>Balance</th>
+                    <th scope="col">Member</th>
+                    <th scope="col">Paid</th>
+                    <th scope="col">Pending</th>
+                    <th scope="col">Still Owing</th>
+                    <th scope="col">Loan Balance</th>
                   </tr>
                 </thead>
                 <tbody>
                   {balances.length === 0 ? (
-                    <tr>
-                      <td colSpan="3">No balances found.</td>
-                    </tr>
+                    <tr><td colSpan="5">No balances found.</td></tr>
                   ) : (
-                    balances.map((balance) => (
-                      <tr key={balance.memberId}>
-                        <td>{balance.memberName}</td>
-                        <td>{balance.totalPaid}</td>
-                        <td>{balance.balance}</td>
+                    balances.map((b) => (
+                      <tr key={b.member_id}>
+                        <td>{b.member_name}</td>
+                        <td>{formatMoney(b.total_paid)}</td>
+                        <td>{formatMoney(b.pending_amount)}</td>
+                        <td>{formatMoney(b.balance)}</td>
+                        <td>{formatMoney(b.loan_balance)}</td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
-            )}
-
-            <h3>Recent Contributions</h3>
-            <ul>
-              {contributions.length === 0 ? (
-                <li>No contributions recorded.</li>
-              ) : (
-                contributions.slice(0, 5).map((item) => (
-                  <li key={item.id}>
-                    {item.memberName} paid {item.amount} for {item.paymentMonth}
-                  </li>
-                ))
-              )}
-            </ul>
-          </div>
+            </div>
+          )}
         </div>
-      </section>
-    );
-  }
+      </div>
+
+      <h3>All Contributions</h3>
+      <div className="table-wrap">
+        <table>
+          <caption className="visually-hidden">Contributions recorded in this group</caption>
+          <thead>
+            <tr>
+              <th scope="col">Member</th>
+              <th scope="col">Period</th>
+              <th scope="col">Amount</th>
+              <th scope="col">Paid On</th>
+              <th scope="col">Proof</th>
+              <th scope="col">Status</th>
+              {isSignatory && <th scope="col">Actions</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {contributions.length === 0 ? (
+              <tr><td colSpan={isSignatory ? 7 : 6}>No contributions recorded.</td></tr>
+            ) : (
+              contributions.map((item) => (
+                <tr key={item.id}>
+                  <td>{item.member_name}</td>
+                  <td>{MONTHS[item.month - 1]} {item.year}</td>
+                  <td>{formatMoney(item.amount)}</td>
+                  <td>{formatDate(item.payment_date)}</td>
+                  <td>
+                    {item.proof_of_payment ? (
+                      <a href={fileUrl(item.proof_of_payment)} target="_blank" rel="noreferrer">View</a>
+                    ) : "-"}
+                  </td>
+                  <td><span className={statusClass(item.status)}>{item.status}</span></td>
+                  {isSignatory && (
+                    <td>
+                      {item.status === "pending" && item.member_id !== user.id ? (
+                        <div className="row-actions">
+                          <button type="button" onClick={() => decide(item.id, "approve")}>Approve</button>
+                          <button type="button" className="danger" onClick={() => decide(item.id, "reject")}>Reject</button>
+                        </div>
+                      ) : item.status === "pending" ? (
+                        <span className="help-text">Other signatory approves</span>
+                      ) : null}
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
 }
 
-export default ContributionPage;
+export default function ContributionPage() {
+  const { isSignatory } = useGroup();
+  return <NeedsGroup title="Contributions">{(group) => <Contributions group={group} isSignatory={isSignatory} />}</NeedsGroup>;
+}

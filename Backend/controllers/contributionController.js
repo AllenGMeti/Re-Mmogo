@@ -1,252 +1,185 @@
-// these are the controller functions that handle all contribution related operations
-const { validationResult } = require('express-validator');
-const { getDb } = require('../database/database');
+// Monthly contributions: members submit, signatories approve/reject
+const { getDb, withTransaction, audit } = require('../database/database');
+const { HttpError } = require('../utils/http');
+const { roundMoney, todayISO } = require('../utils/helpers');
 
 exports.createContribution = async (req, res) => {
-  const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
+  const { amount, month, year, payment_date, notes } = req.body;
+  const now = new Date();
+
+  const contributionMonth = month ? parseInt(month, 10) : now.getMonth() + 1;
+  const contributionYear = year ? parseInt(year, 10) : now.getFullYear();
+
+  const duplicate = await getDb().get(
+    `SELECT id, status FROM contributions
+     WHERE group_id = ? AND member_id = ? AND [month] = ? AND [year] = ? AND status <> 'rejected'`,
+    [req.groupId, req.user.id, contributionMonth, contributionYear]
+  );
+  if (duplicate) {
+    throw new HttpError(409, `A contribution for ${contributionMonth}/${contributionYear} already exists (${duplicate.status})`);
   }
 
-  try {
-    const db = getDb();
-    const { amount, month, year, payment_date, notes } = req.body;
-    const groupId = req.params.groupId;
-    const memberId = req.user.id;
+  const proofPath = req.file ? `/uploads/${req.file.filename}` : null;
+  const result = await getDb().run(
+    `INSERT INTO contributions (group_id, member_id, amount, [month], [year], payment_date, proof_of_payment, notes, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+    [req.groupId, req.user.id, Number(amount), contributionMonth, contributionYear, payment_date || todayISO(), proofPath, notes || null]
+  );
 
-    const currentDate = new Date();
-    const contributionMonth = month || currentDate.getMonth() + 1;
-    const contributionYear = year || currentDate.getFullYear();
-    const paymentDate = payment_date || currentDate.toISOString().split('T')[0];
-
-    const proofPath = req.file ? `/uploads/${req.file.filename}` : null;
-
-    const result = await db.run(
-      `INSERT INTO contributions (group_id, member_id, amount, month, year, payment_date, proof_of_payment, notes, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [groupId, memberId, amount, contributionMonth, contributionYear, paymentDate, proofPath, notes || null, 'pending']
-    );
-
-    res.status(201).json({
-      message: 'Contribution recorded successfully, pending approval',
-      contribution_id: result.lastID
-    });
-  } catch (error) {
-    console.error('Create contribution error:', error);
-    res.status(500).json({ error: 'Error recording contribution' });
-  }
+  res.status(201).json({
+    message: 'Contribution submitted, pending signatory approval',
+    contribution_id: result.lastID
+  });
 };
 
 exports.getGroupContributions = async (req, res) => {
-  try {
-    const db = getDb();
-    const groupId = req.params.groupId;
-    const { month, year, status } = req.query;
+  const { month, year, status } = req.query;
+  let query = `
+    SELECT c.*, u.full_name AS member_name, gm.member_number, a.full_name AS approved_by_name
+    FROM contributions c
+    JOIN users u ON c.member_id = u.id
+    JOIN group_members gm ON gm.user_id = u.id AND gm.group_id = c.group_id
+    LEFT JOIN users a ON c.approved_by = a.id
+    WHERE c.group_id = ?`;
+  const params = [req.groupId];
 
-    let query = `
-      SELECT c.*, u.full_name as member_name, gm.member_number,
-             a.full_name as approved_by_name
-      FROM contributions c
-      JOIN users u ON c.member_id = u.id
-      JOIN group_members gm ON u.id = gm.user_id
-      LEFT JOIN users a ON c.approved_by = a.id
-      WHERE c.group_id = ?
-    `;
-    let params = [groupId];
+  if (month) { query += ' AND c.[month] = ?'; params.push(month); }
+  if (year) { query += ' AND c.[year] = ?'; params.push(year); }
+  if (status) { query += ' AND c.status = ?'; params.push(status); }
 
-    if (month) {
-      query += ` AND c.month = ?`;
-      params.push(month);
-    }
-
-    if (year) {
-      query += ` AND c.year = ?`;
-      params.push(year);
-    }
-
-    if (status) {
-      query += ` AND c.status = ?`;
-      params.push(status);
-    }
-
-    query += ` ORDER BY c.created_at DESC`;
-
-    const contributions = await db.all(query, params);
-    res.json(contributions);
-  } catch (error) {
-    console.error('Get contributions error:', error);
-    res.status(500).json({ error: 'Error fetching contributions' });
-  }
+  query += ' ORDER BY c.created_at DESC, c.id DESC';
+  res.json(await getDb().all(query, params));
 };
 
 exports.getPendingContributions = async (req, res) => {
-  try {
-    const db = getDb();
-    const groupId = req.params.groupId;
-
-    const pending = await db.all(
-      `SELECT c.*, u.full_name as member_name, gm.member_number
+  res.json(
+    await getDb().all(
+      `SELECT c.*, u.full_name AS member_name, gm.member_number
        FROM contributions c
        JOIN users u ON c.member_id = u.id
-       JOIN group_members gm ON u.id = gm.user_id
+       JOIN group_members gm ON gm.user_id = u.id AND gm.group_id = c.group_id
        WHERE c.group_id = ? AND c.status = 'pending'
        ORDER BY c.created_at ASC`,
-      [groupId]
-    );
-
-    res.json(pending);
-  } catch (error) {
-    console.error('Get pending contributions error:', error);
-    res.status(500).json({ error: 'Error fetching pending contributions' });
-  }
+      [req.groupId]
+    )
+  );
 };
 
 exports.approveContribution = async (req, res) => {
-  try {
-    const db = getDb();
-    const { contributionId, groupId } = req.params;
+  const contributionId = parseInt(req.params.contributionId, 10);
 
-    const contribution = await db.get(
-      'SELECT * FROM contributions WHERE id = ? AND group_id = ?',
-      [contributionId, groupId]
-    );
-
-    if (!contribution) {
-      return res.status(404).json({ error: 'Contribution not found' });
+  await withTransaction(async (db) => {
+    const contribution = await db.get('SELECT * FROM contributions WHERE id = ? AND group_id = ?', [
+      contributionId,
+      req.groupId
+    ]);
+    if (!contribution) throw new HttpError(404, 'Contribution not found');
+    if (contribution.status !== 'pending') throw new HttpError(400, 'Contribution already processed');
+    if (contribution.member_id === req.user.id) {
+      throw new HttpError(403, 'You cannot approve your own contribution - the other signatory must');
     }
 
-    if (contribution.status !== 'pending') {
-      return res.status(400).json({ error: 'Contribution already processed' });
-    }
-
-    await db.run(
-      `UPDATE contributions 
-       SET status = 'approved', approved_by = ?, approved_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
+    const updated = await db.run(
+      `UPDATE contributions SET status = 'approved', approved_by = ?, approved_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'pending'`,
       [req.user.id, contributionId]
     );
-
-    // Update member's total contributions
+    if (updated.changes !== 1) throw new HttpError(409, 'Contribution was already processed');
     await db.run(
-      `UPDATE group_members 
-       SET total_contributions = total_contributions + ?
-       WHERE group_id = ? AND user_id = ?`,
-      [contribution.amount, groupId, contribution.member_id]
+      `UPDATE group_members SET total_contributions = total_contributions + ? WHERE group_id = ? AND user_id = ?`,
+      [contribution.amount, req.groupId, contribution.member_id]
     );
+    await audit(db, req.user.id, 'contribution.approve', 'contribution', contributionId, { amount: contribution.amount });
+  });
 
-    res.json({ message: 'Contribution approved successfully' });
-  } catch (error) {
-    console.error('Approve contribution error:', error);
-    res.status(500).json({ error: 'Error approving contribution' });
-  }
+  res.json({ message: 'Contribution approved' });
 };
 
 exports.rejectContribution = async (req, res) => {
-  try {
-    const db = getDb();
-    const { contributionId, groupId } = req.params;
-    const { reason } = req.body;
+  const contributionId = parseInt(req.params.contributionId, 10);
+  const reason = req.body.reason || 'Rejected by signatory';
 
-    const contribution = await db.get(
-      'SELECT * FROM contributions WHERE id = ? AND group_id = ?',
-      [contributionId, groupId]
-    );
-
-    if (!contribution) {
-      return res.status(404).json({ error: 'Contribution not found' });
+  await withTransaction(async (db) => {
+    const contribution = await db.get('SELECT * FROM contributions WHERE id = ? AND group_id = ?', [
+      contributionId,
+      req.groupId
+    ]);
+    if (!contribution) throw new HttpError(404, 'Contribution not found');
+    if (contribution.status !== 'pending') throw new HttpError(400, 'Contribution already processed');
+    if (contribution.member_id === req.user.id) {
+      throw new HttpError(403, 'You cannot reject your own contribution');
     }
 
-    if (contribution.status !== 'pending') {
-      return res.status(400).json({ error: 'Contribution already processed' });
-    }
-
-    await db.run(
-      `UPDATE contributions 
-       SET status = 'rejected', notes = ?
-       WHERE id = ?`,
-      [reason || 'Rejected by signatory', contributionId]
+    const updated = await db.run(
+      `UPDATE contributions SET status = 'rejected', approved_by = ?, approved_at = CURRENT_TIMESTAMP, notes = ?
+       WHERE id = ? AND status = 'pending'`,
+      [req.user.id, reason, contributionId]
     );
+    if (updated.changes !== 1) throw new HttpError(409, 'Contribution was already processed');
+    await audit(db, req.user.id, 'contribution.reject', 'contribution', contributionId, { reason });
+  });
 
-    res.json({ message: 'Contribution rejected' });
-  } catch (error) {
-    console.error('Reject contribution error:', error);
-    res.status(500).json({ error: 'Error rejecting contribution' });
-  }
+  res.json({ message: 'Contribution rejected' });
 };
 
 exports.getContributionSummary = async (req, res) => {
-  try {
-    const db = getDb();
-    const groupId = req.params.groupId;
-    const { year } = req.query;
+  const year = req.query.year ? parseInt(req.query.year, 10) : null;
+  const yearCondition = year ? 'AND c.[year] = ?' : '';
+  const params = year ? [req.groupId, year, req.groupId] : [req.groupId, req.groupId];
 
-    let yearCondition = '';
-    let params = [groupId];
+  const members = await getDb().all(
+    `SELECT u.id AS member_id, u.full_name, gm.member_number,
+            COUNT(c.id) AS total_contributions,
+            COALESCE(SUM(CASE WHEN c.status = 'approved' THEN c.amount END), 0) AS total_approved,
+            COALESCE(SUM(CASE WHEN c.status = 'pending' THEN c.amount END), 0) AS total_pending,
+            COALESCE(SUM(CASE WHEN c.status = 'rejected' THEN c.amount END), 0) AS total_rejected
+     FROM users u
+     JOIN group_members gm ON u.id = gm.user_id
+     LEFT JOIN contributions c ON u.id = c.member_id AND c.group_id = ? ${yearCondition}
+     WHERE gm.group_id = ? AND gm.status = 'active'
+     GROUP BY u.id, u.full_name, gm.member_number
+     ORDER BY total_approved DESC`,
+    params
+  );
 
-    if (year) {
-      yearCondition = 'AND year = ?';
-      params.push(year);
+  res.json({
+    members,
+    totals: {
+      total_approved: roundMoney(members.reduce((s, m) => s + m.total_approved, 0)),
+      total_pending: roundMoney(members.reduce((s, m) => s + m.total_pending, 0)),
+      total_members: members.length
     }
-
-    const summary = await db.all(
-      `SELECT 
-         u.id as member_id,
-         u.full_name,
-         gm.member_number,
-         COUNT(c.id) as total_contributions,
-         SUM(CASE WHEN c.status = 'approved' THEN c.amount ELSE 0 END) as total_approved,
-         SUM(CASE WHEN c.status = 'pending' THEN c.amount ELSE 0 END) as total_pending,
-         SUM(CASE WHEN c.status = 'rejected' THEN c.amount ELSE 0 END) as total_rejected
-       FROM users u
-       JOIN group_members gm ON u.id = gm.user_id
-       LEFT JOIN contributions c ON u.id = c.member_id AND c.group_id = ? ${yearCondition}
-       WHERE gm.group_id = ? AND gm.status = 'active'
-       GROUP BY u.id
-       ORDER BY total_approved DESC`,
-      [...params, groupId]
-    );
-
-    const totals = {
-      total_approved: summary.reduce((sum, m) => sum + (m.total_approved || 0), 0),
-      total_pending: summary.reduce((sum, m) => sum + (m.total_pending || 0), 0),
-      total_members: summary.length
-    };
-
-    res.json({ members: summary, totals });
-  } catch (error) {
-    console.error('Get contribution summary error:', error);
-    res.status(500).json({ error: 'Error fetching contribution summary' });
-  }
+  });
 };
 
-exports.getAllContributions = async (req, res) => {
-  try {
-    const db = getDb();
-    let contributions;
+// Per-member payment balances: what was due this year vs what has been approved,
+// plus outstanding loan balance.
+exports.getBalances = async (req, res) => {
+  const now = new Date();
+  const year = req.query.year ? parseInt(req.query.year, 10) : now.getFullYear();
+  const monthsDue = year < now.getFullYear() ? 12 : year > now.getFullYear() ? 0 : now.getMonth() + 1;
+  const expected = roundMoney(monthsDue * req.group.monthly_contribution);
 
-    if (req.user.role === 'admin') {
-      contributions = await db.all(
-        `SELECT c.*, u.full_name, u.email, g.name as group_name
-       FROM contributions c
-       JOIN users u ON c.member_id = u.id
-       JOIN groups g ON c.group_id = g.id
-       ORDER BY c.payment_date DESC`
-      );
-    } else {
-      contributions = await db.all(
-        `SELECT c.*, u.full_name, u.email, g.name as group_name
-       FROM contributions c
-       JOIN users u ON c.member_id = u.id
-       JOIN groups g ON c.group_id = g.id
-       WHERE c.group_id = ?
-       ORDER BY c.payment_date DESC`,
-        [req.user.group_id]
-      );
-    }
+  const rows = await getDb().all(
+    `SELECT u.id AS member_id, u.full_name AS member_name, gm.member_number,
+       COALESCE((SELECT SUM(amount) FROM contributions c
+                 WHERE c.group_id = gm.group_id AND c.member_id = u.id AND c.[year] = ? AND c.status = 'approved'), 0) AS total_paid,
+       COALESCE((SELECT SUM(amount) FROM contributions c
+                 WHERE c.group_id = gm.group_id AND c.member_id = u.id AND c.[year] = ? AND c.status = 'pending'), 0) AS pending_amount,
+       COALESCE((SELECT SUM(balance) FROM loans l
+                 WHERE l.group_id = gm.group_id AND l.member_id = u.id AND l.status = 'active'), 0) AS loan_balance
+     FROM group_members gm JOIN users u ON u.id = gm.user_id
+     WHERE gm.group_id = ? AND gm.status = 'active'
+     ORDER BY u.full_name`,
+    [year, year, req.groupId]
+  );
 
-    res.json(contributions);
-  } catch (error) {
-    console.error('Get all contributions error:', error);
-    res.status(500).json({ error: 'Error fetching contributions' });
-  }
+  res.json(
+    rows.map((r) => ({
+      ...r,
+      year,
+      expected_to_date: expected,
+      balance: roundMoney(Math.max(expected - r.total_paid, 0))
+    }))
+  );
 };
