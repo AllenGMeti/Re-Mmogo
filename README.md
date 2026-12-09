@@ -5,7 +5,8 @@ A full-stack web app for managing **motshelo** (savings) groups - INFS 202 group
 Groups register, enroll members, record monthly contributions and loans, track each member's balances, and produce year-end reports. Money only moves when the group's two signatories approve it.
 
 **Live URLs**
-- Frontend: https://re-mmogo-rho.vercel.app
+- Frontend: https://re-mmogo-oj9q.vercel.app
+- API: https://re-mmogo-api.onrender.com
 - Backend API: _add your Render URL here_ (health check: `/health`)
 
 ## Group rules built into the app

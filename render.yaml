@@ -19,7 +19,7 @@ services:
         value: 7d
       # Your Vercel URL(s), comma-separated, no trailing slash
       - key: CORS_ORIGIN
-        value: http://localhost:5173,https://re-mmogo-rho.vercel.app
+        value: http://localhost:5173,https://re-mmogo-oj9q.vercel.app
       # SQL Server (Azure SQL Database) - fill these in on the Render dashboard
       - key: DB_SERVER
         sync: false
